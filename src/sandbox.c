@@ -233,7 +233,11 @@ static const char PROFILE_TAIL[] =
     "(deny file-read* file-write*\n"
     "  (subpath (param \"HOME_SSH\"))\n"
     "  (subpath (param \"HOME_AWS\"))\n"
-    "  (regex #\".*/\\.env(\\..+)?$\"))\n";
+    "  (regex #\".*/\\.env(\\..+)?$\"))\n"
+    ";; The flight recorder and receipt are written by Gasket, never by the child.\n"
+    "(deny file-write*\n"
+    "  (subpath (string-append (param \"PROJECT_DIR\") \"/.gasket\"))\n"
+    "  (literal (string-append (param \"PROJECT_DIR\") \"/" GASKET_RECEIPT_FILE "\")))\n";
 
 const char *gasket_profile_text(int allow_net, char *buf, size_t cap)
 {
@@ -372,20 +376,45 @@ int gasket_sandbox_run(const gasket_run_opts *opts)
         fprintf(stderr, "gasket: project=%s ssh=%s aws=%s stripped_env=%zu net=%s profile=%s\n",
                 project, ssh, aws, stripped, opts->allow_net ? "open" : "localhost", sb_path);
 
+    /* Active policy = profile text + the parameter values it is bound to. */
+    static char policy[8192 + 3 * (PATH_MAX + 16)];
+    snprintf(policy, sizeof(policy), "%s\n;; %s\n;; %s\n;; %s\n", profile, d_project, d_ssh, d_aws);
+
+    gasket_recorder *rec = gasket_recorder_begin(opts, project, stripped, policy);
+    if (!rec) {
+        free(argv);
+        free_env(env);
+        unlink(sb_path);
+        return GASKET_EXIT_SANDBOX;
+    }
+
+    int out_pipe[2], err_pipe[2];
+    if (pipe(out_pipe) < 0 || pipe(err_pipe) < 0) {
+        perror("gasket: pipe");
+        gasket_recorder_free(rec);
+        free(argv);
+        free_env(env);
+        unlink(sb_path);
+        return GASKET_EXIT_SANDBOX;
+    }
+
     /* Ignore terminal signals in the parent while the child runs; the child
      * (same process group) still receives them. */
-    struct sigaction ign, old_int, old_quit;
+    struct sigaction ign, old_int, old_quit, old_pipe;
     memset(&ign, 0, sizeof(ign));
     ign.sa_handler = SIG_IGN;
     sigemptyset(&ign.sa_mask);
     sigaction(SIGINT, &ign, &old_int);
     sigaction(SIGQUIT, &ign, &old_quit);
+    sigaction(SIGPIPE, &ign, &old_pipe);
 
     pid_t pid = fork();
     if (pid < 0) {
         perror("gasket: fork");
         sigaction(SIGINT, &old_int, NULL);
         sigaction(SIGQUIT, &old_quit, NULL);
+        sigaction(SIGPIPE, &old_pipe, NULL);
+        gasket_recorder_free(rec);
         free(argv);
         free_env(env);
         unlink(sb_path);
@@ -394,23 +423,40 @@ int gasket_sandbox_run(const gasket_run_opts *opts)
     if (pid == 0) {
         sigaction(SIGINT, &old_int, NULL);
         sigaction(SIGQUIT, &old_quit, NULL);
+        sigaction(SIGPIPE, &old_pipe, NULL);
+        dup2(out_pipe[1], STDOUT_FILENO);
+        dup2(err_pipe[1], STDERR_FILENO);
+        close(out_pipe[0]);
+        close(out_pipe[1]);
+        close(err_pipe[0]);
+        close(err_pipe[1]);
         execve(SANDBOX_EXEC, argv, env);
         fprintf(stderr, "gasket: cannot execute %s: %s\n", SANDBOX_EXEC, strerror(errno));
         _exit(GASKET_EXIT_SANDBOX);
     }
+    close(out_pipe[1]);
+    close(err_pipe[1]);
+
+    gasket_recorder_pump(rec, out_pipe[0], err_pipe[0]);
 
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
     sigaction(SIGINT, &old_int, NULL);
     sigaction(SIGQUIT, &old_quit, NULL);
+    sigaction(SIGPIPE, &old_pipe, NULL);
     free(argv);
     free_env(env);
     unlink(sb_path);
 
-    if (WIFEXITED(status))
-        return WEXITSTATUS(status);
-    if (WIFSIGNALED(status))
-        return 128 + WTERMSIG(status);
-    return GASKET_EXIT_SANDBOX;
+    int code = WIFEXITED(status) ? WEXITSTATUS(status)
+             : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : GASKET_EXIT_SANDBOX;
+    const gasket_run_result *res = NULL;
+    int rec_rc = gasket_recorder_end(rec, code, &res);
+    if (rec_rc == 0 && res && getenv("GASKET_DEBUG"))
+        fprintf(stderr, "gasket: recorded %s\n", res->record_path);
+    gasket_recorder_free(rec);
+    if (rec_rc != 0)
+        return GASKET_EXIT_SANDBOX;
+    return code;
 }

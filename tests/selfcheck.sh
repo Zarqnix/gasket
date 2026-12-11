@@ -140,6 +140,23 @@ for n,l in enumerate(open(sys.argv[1]),1):
     else fail "5 JSONL recording" "invalid JSONL"; fi
 fi
 
+# 5b: stderr noise filter + record content (milestone 3 supporting check).
+grun run -- /bin/sh -c 'echo "WARNING: sandbox-exec is deprecated" >&2; echo kept >&2; echo out'
+LAST=$(ls -t "$WORK"/.gasket/runs/*.jsonl 2>/dev/null | head -1)
+if [ $RC -eq $UNIMPL ] || [ -z "$LAST" ]; then todo "5b Output capture and noise filter"
+elif printf '%s' "$OUT" | grep -q 'sandbox-exec is deprecated'; then fail "5b Output capture and noise filter" "deprecation warning not filtered"
+elif /usr/bin/python3 - "$LAST" <<'PY'
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1])]
+end = [r for r in recs if r["type"] == "run_end"][-1]
+ok = (recs[0]["type"] == "run_start" and end["exit_code"] == 0
+      and end["stdout"]["head"] == "out\n" and end["stderr"]["head"] == "kept\n"
+      and end["stderr_filtered_lines"] == 1 and len(end["workspace"]["diff_sha256"]) == 64)
+sys.exit(0 if ok else 1)
+PY
+then pass "5b Output capture and noise filter (record fields verified)"
+else fail "5b Output capture and noise filter" "run record fields wrong: $LAST"; fi
+
 # --- Check 6: valid receipt verifies ----------------------------------------
 RECEIPT="$WORK/gasket_receipt.json"
 grun verify "$RECEIPT"

@@ -20,6 +20,7 @@ enum {
 };
 
 #define GASKET_MAX_ALLOW_ENV 64
+#define GASKET_RECEIPT_FILE "gasket_receipt.json"
 
 /* Parsed options for `gasket run`. */
 typedef struct {
@@ -35,8 +36,25 @@ int gasket_sandbox_run(const gasket_run_opts *opts);
 int gasket_env_is_sensitive(const char *name, size_t len);
 const char *gasket_profile_text(int allow_net, char *buf, size_t cap);
 
+/* What a finished run produced; feeds the signed receipt. */
+typedef struct {
+    char run_id[64];
+    char record_path[1024];
+    char policy_sha256[65];   /* active Seatbelt policy incl. parameters */
+    char command_sha256[65];  /* argv, NUL-separated */
+    char diff_sha256[65];     /* canonical workspace change list */
+    int exit_code;
+    size_t violation_count;
+} gasket_run_result;
+
 /* recorder.c — local flight recorder (milestone 3). */
-int gasket_recorder_available(void);
+typedef struct gasket_recorder gasket_recorder;
+gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *project,
+                                       size_t env_stripped, const char *policy_text);
+void gasket_recorder_pump(gasket_recorder *r, int out_fd, int err_fd);
+int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_result **result);
+void gasket_recorder_free(gasket_recorder *r);
+void gasket_sha256_hex(const void *data, size_t len, char out[65]);
 
 /* receipt.c — signed receipts and offline verification (milestone 4). */
 int gasket_receipt_verify(const char *path);

@@ -134,6 +134,18 @@ for ordinary tools to start at all; each was found empirically:
 
 Run self-checks; commit.
 
+**Implementation notes (milestone 3).** Each run writes `run_start`, zero or more
+`violation`, and `run_end` records. The workspace snapshot is a sorted manifest of
+`path<TAB>sha256` lines (Git mode: `git ls-files --cached --others --exclude-standard`;
+otherwise every file, skipping `.git/`, `.gasket/` and `gasket_receipt.json`). Git mode
+also records `git diff HEAD --binary` hashes before and after. `diff_sha256` is the
+SHA-256 of the canonical change list (`A|M|D <sha> <path>` lines), and it feeds the
+receipt. Violations are detected from the child's stderr (`Operation not permitted`);
+Seatbelt's kernel log is not readable without elevated privileges. The child cannot
+write `.gasket/` or `gasket_receipt.json` (the profile denies both). Known gap for
+Days 12–13: piping stdout means interactive TUIs (Claude Code, OpenCode) do not
+see a terminal, so a pseudo-terminal mode will likely be needed for torture testing.
+
 ### Days 10–11 — Cryptographic receipts, `src/receipt.c` (milestone 4)
 
 - Generate a local ECDSA P-256 keypair on first run if absent; store in

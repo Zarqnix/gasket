@@ -6,8 +6,8 @@ Wrap Claude Code, Cursor, Gemini CLI, Codex CLI or OpenCode in a deterministic C
 container. Block destructive commands locally and prove every action with a signed
 receipt.
 
-> **Status: v0.1 in development.** Milestones 1 (CLI and build) and 2 (OS-level
-> containment) are in place. Recording and receipts land in later milestones — see
+> **Status: v0.1 in development.** Milestones 1 (CLI and build), 2 (OS-level
+> containment) and 3 (local flight recorder) are in place. Receipts land in a later milestone — see
 > [`SPEC.md`](SPEC.md).
 
 ## Build

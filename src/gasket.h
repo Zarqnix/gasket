@@ -58,5 +58,8 @@ void gasket_sha256_hex(const void *data, size_t len, char out[65]);
 
 /* receipt.c — signed receipts and offline verification (milestone 4). */
 int gasket_receipt_verify(const char *path);
+int gasket_receipt_write(const char *project, const gasket_run_opts *opts,
+                         const gasket_run_result *res);
+int gasket_keys_dir(char out[1024]);
 
 #endif /* GASKET_H */

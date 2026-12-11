@@ -157,6 +157,20 @@ see a terminal, so a pseudo-terminal mode will likely be needed for torture test
 
 Run self-checks; commit.
 
+**Implementation notes (milestone 4).** Keys come from Security.framework
+(`SecKeyCreateRandomKey`, not stored in the keychain) and are kept as X9.63 bytes in
+`~/.gasket/keys/signing.key` (0600) and `signing.pub`; the sandbox denies the child
+all access to `~/.gasket`. The receipt's `payload` is one line of compact JSON with
+`run_id`, `gasket_version`, `timestamp`, `cwd`, `command`, `command_sha256`,
+`policy_sha256` (profile text plus its bound parameters), `exit_code`, `diff_sha256`,
+`violation_count` and `allow_net`. The signature (`ECDSA-P256-SHA256`, DER, base64)
+covers the exact payload bytes; `payload_sha256` is their SHA-256. `gasket verify`
+checks that the file is the canonical rendering of its parts (any byte change outside
+the payload is rejected), the payload hash, the key id and the signature, all offline.
+The public key travels inside the receipt, so a valid receipt proves integrity; `verify`
+also reports whether it was signed by this machine's key. Pinning a team's trusted
+keys is out of scope for v0.1.
+
 ### Days 12–13 — Torture testing and demo prep (milestone 5)
 
 Run real agents (Claude Code, Gemini CLI, OpenCode) via `gasket run -- <agent>`.

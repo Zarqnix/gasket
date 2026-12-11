@@ -232,6 +232,7 @@ static const char PROFILE_TAIL[] =
     ";; Secrets: explicit denials. Evaluated last, so they override every allow.\n"
     "(deny file-read* file-write*\n"
     "  (subpath (param \"HOME_SSH\"))\n"
+    "  (subpath (param \"HOME_GASKET\"))\n"
     "  (subpath (param \"HOME_AWS\"))\n"
     "  (regex #\".*/\\.env(\\..+)?$\"))\n"
     ";; The flight recorder and receipt are written by Gasket, never by the child.\n"
@@ -345,11 +346,20 @@ int gasket_sandbox_run(const gasket_run_opts *opts)
 
     /* sandbox-exec -f <sb> -D PROJECT_DIR=.. -D HOME_SSH=.. -D HOME_AWS=.. -- cmd... */
     char d_project[PATH_MAX + 16], d_ssh[PATH_MAX + 16], d_aws[PATH_MAX + 16];
+    char d_gasket[PATH_MAX + 16], gasket_home[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s/.gasket", home_real) >= (int)sizeof(tmp) ||
+        resolve_path(tmp, gasket_home) != 0) {
+        fputs("gasket: cannot resolve ~/.gasket\n", stderr);
+        free_env(env);
+        unlink(sb_path);
+        return GASKET_EXIT_SANDBOX;
+    }
+    snprintf(d_gasket, sizeof(d_gasket), "HOME_GASKET=%s", gasket_home);
     snprintf(d_project, sizeof(d_project), "PROJECT_DIR=%s", project);
     snprintf(d_ssh, sizeof(d_ssh), "HOME_SSH=%s", ssh);
     snprintf(d_aws, sizeof(d_aws), "HOME_AWS=%s", aws);
 
-    size_t fixed = 10;
+    size_t fixed = 12;
     char **argv = calloc(fixed + (size_t)opts->argc + 1, sizeof(char *));
     if (!argv) {
         free_env(env);
@@ -367,6 +377,8 @@ int gasket_sandbox_run(const gasket_run_opts *opts)
     argv[k++] = d_ssh;
     argv[k++] = (char *)"-D";
     argv[k++] = d_aws;
+    argv[k++] = (char *)"-D";
+    argv[k++] = d_gasket;
     argv[k++] = (char *)"--";
     for (int i = 0; i < opts->argc; i++)
         argv[k++] = opts->argv[i];
@@ -377,8 +389,9 @@ int gasket_sandbox_run(const gasket_run_opts *opts)
                 project, ssh, aws, stripped, opts->allow_net ? "open" : "localhost", sb_path);
 
     /* Active policy = profile text + the parameter values it is bound to. */
-    static char policy[8192 + 3 * (PATH_MAX + 16)];
-    snprintf(policy, sizeof(policy), "%s\n;; %s\n;; %s\n;; %s\n", profile, d_project, d_ssh, d_aws);
+    static char policy[8192 + 4 * (PATH_MAX + 16)];
+    snprintf(policy, sizeof(policy), "%s\n;; %s\n;; %s\n;; %s\n;; %s\n", profile, d_project, d_ssh,
+             d_aws, d_gasket);
 
     gasket_recorder *rec = gasket_recorder_begin(opts, project, stripped, policy);
     if (!rec) {
@@ -455,8 +468,9 @@ int gasket_sandbox_run(const gasket_run_opts *opts)
     int rec_rc = gasket_recorder_end(rec, code, &res);
     if (rec_rc == 0 && res && getenv("GASKET_DEBUG"))
         fprintf(stderr, "gasket: recorded %s\n", res->record_path);
+    int rcpt_rc = (rec_rc == 0 && res) ? gasket_receipt_write(project, opts, res) : -1;
     gasket_recorder_free(rec);
-    if (rec_rc != 0)
+    if (rec_rc != 0 || rcpt_rc != 0)
         return GASKET_EXIT_SANDBOX;
     return code;
 }

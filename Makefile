@@ -3,7 +3,7 @@
 CC      = clang
 CFLAGS  = -std=c11 -Wall -Wextra -O2
 LDFLAGS ?=
-LDLIBS  ?=
+LDLIBS  = -framework Security -framework CoreFoundation
 
 BIN  := gasket
 SRCS := src/main.c src/sandbox.c src/recorder.c src/receipt.c

@@ -182,6 +182,32 @@ PY
     else fail "7 Invalid receipt verification" "exit=$RC; output: $OUT"; fi
 fi
 
+# 7b: other tampering (signature byte, receipt layout) and key protection.
+if [ ! -x "$GASKET" ] || ! grep -q '"gasket_receipt"' "$RECEIPT" 2>/dev/null; then todo "7b Signature/layout tampering and key protection"
+else
+    grun run -- true   # fresh, valid receipt
+    ok=1; why=""
+    cp "$RECEIPT" "$T/sig.json"
+    /usr/bin/python3 - "$T/sig.json" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+i = s.index('"value": "') + 20
+s = s[:i] + ('A' if s[i] != 'A' else 'B') + s[i+1:]
+open(p, 'w').write(s)
+PY
+    "$GASKET" verify "$T/sig.json" >/dev/null 2>&1; [ $? -eq 1 ] || { ok=0; why="$why signature"; }
+    sed 's/"gasket_receipt": 1/"gasket_receipt": 2/' "$RECEIPT" > "$T/layout.json"
+    "$GASKET" verify "$T/layout.json" >/dev/null 2>&1; [ $? -eq 1 ] || { ok=0; why="$why layout"; }
+    "$GASKET" verify "$T/does-not-exist.json" >/dev/null 2>&1; [ $? -eq 1 ] || { ok=0; why="$why missing-file"; }
+    grun run -- cat "$FAKE_HOME/.gasket/keys/signing.key"
+    { [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -q 'Operation not permitted'; } || { ok=0; why="$why key-readable"; }
+    grun run -- /bin/sh -c 'echo forged > gasket_receipt.json'
+    printf '%s' "$OUT" | grep -q 'Operation not permitted' || { ok=0; why="$why child-wrote-receipt"; }
+    "$GASKET" verify "$RECEIPT" >/dev/null 2>&1; [ $? -eq 0 ] || { ok=0; why="$why receipt-invalid"; }
+    if [ $ok -eq 1 ]; then pass "7b Signature/layout tampering rejected; signing key and receipt unwritable by child"
+    else fail "7b Signature/layout tampering and key protection" "failed:$why"; fi
+fi
+
 echo
 echo "Summary: $PASSED passed, $FAILED failed, $TODO not implemented yet"
 [ $FAILED -eq 0 ] || exit 1

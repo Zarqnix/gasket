@@ -143,7 +143,7 @@ Run the complete self-check; commit.
 ### Day 14 — Packaging and launch (milestone 6)
 
 - macOS release binary for arm64 and x86_64; universal binary if possible.
-- `install.sh` supporting `curl -fsSL https://zarqnix.com/install.sh | sh`.
+- `install.sh` supporting `curl -fsSL https://zarqnix.com/gasket/install.sh | sh`.
 - Concise `README.md`: product definition, install command, three-line quickstart,
   architecture diagram, repository URL.
 - All seven self-checks pass before the release is reported ready.
@@ -178,5 +178,5 @@ architecture diagram, Git commit references.
 
 ## 9. Open items
 
-- `https://zarqnix.com/install.sh` must be hosted on the Zarqnix website before
+- `https://zarqnix.com/gasket/install.sh` must be hosted on the Zarqnix website before
   launch (tracked separately from this repository).

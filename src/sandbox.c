@@ -3,19 +3,414 @@
  * Copyright 2026 Zarqnix Private Limited
  * SPDX-License-Identifier: Apache-2.0
  *
- * sandbox.c — OS-level containment: environment scrubbing, a strict
- * (deny default) Seatbelt profile and launch via /usr/bin/sandbox-exec.
- * Implemented in milestone 2 (Days 3–6).
+ * sandbox.c — OS-level containment:
+ *   1. scrub sensitive inherited environment variables (--allow-env opts back in);
+ *   2. write a temporary (deny default) Seatbelt profile bound to the cwd;
+ *   3. run the command under /usr/bin/sandbox-exec and return its exit status.
  */
+#define _DARWIN_C_SOURCE 1
 #include "gasket.h"
 
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <pwd.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+
+#define SANDBOX_EXEC "/usr/bin/sandbox-exec"
+
+/* ------------------------------------------------------------------------ */
+/* Environment scrubbing                                                     */
+/* ------------------------------------------------------------------------ */
+
+/* Exact names always stripped unless allowed. */
+static const char *const SENSITIVE_EXACT[] = {
+    "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN",
+    "GITHUB_TOKEN", "GH_TOKEN", "GITLAB_TOKEN", "NPM_TOKEN",
+    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS", "AZURE_CLIENT_SECRET",
+    "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DATABASE_URL",
+    NULL
+};
+
+/* Upper-cased substrings that mark a variable as a credential. */
+static const char *const SENSITIVE_SUBSTR[] = {
+    "SECRET", "TOKEN", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
+    "PRIVATE_KEY", "ACCESS_KEY", "CREDENTIAL", "AUTH",
+    NULL
+};
+
+/* Prefixes whose whole namespace is credential material. */
+static const char *const SENSITIVE_PREFIX[] = { "AWS_", NULL };
+
+static int name_matches(const char *entry, size_t len, const char *name)
+{
+    return strlen(name) == len && strncmp(entry, name, len) == 0;
+}
+
+int gasket_env_is_sensitive(const char *name, size_t len)
+{
+    char up[256];
+    if (len >= sizeof(up))
+        return 1; /* absurdly long names are suspicious; drop them */
+    for (size_t i = 0; i < len; i++)
+        up[i] = (char)toupper((unsigned char)name[i]);
+    up[len] = '\0';
+
+    for (size_t i = 0; SENSITIVE_EXACT[i]; i++)
+        if (strcmp(up, SENSITIVE_EXACT[i]) == 0)
+            return 1;
+    for (size_t i = 0; SENSITIVE_PREFIX[i]; i++)
+        if (strncmp(up, SENSITIVE_PREFIX[i], strlen(SENSITIVE_PREFIX[i])) == 0)
+            return 1;
+    for (size_t i = 0; SENSITIVE_SUBSTR[i]; i++)
+        if (strstr(up, SENSITIVE_SUBSTR[i]) != NULL)
+            return 1;
+    return 0;
+}
+
+static int env_allowed(const gasket_run_opts *opts, const char *entry, size_t len)
+{
+    for (size_t i = 0; i < opts->allow_env_count; i++)
+        if (name_matches(entry, len, opts->allow_env[i]))
+            return 1;
+    return 0;
+}
+
+/*
+ * Build the scrubbed environment for the child. TMPDIR is pointed at
+ * /private/tmp (the only writable area outside the project) unless the
+ * caller explicitly allowed TMPDIR through. Returned array and strings
+ * are heap-allocated; the caller frees them with free_env().
+ */
+static char **build_env(const gasket_run_opts *opts, size_t *stripped)
+{
+    size_t n = 0;
+    while (environ[n])
+        n++;
+    char **env = calloc(n + 2, sizeof(char *));
+    if (!env)
+        return NULL;
+
+    size_t out = 0;
+    int tmpdir_allowed = 0;
+    *stripped = 0;
+    for (size_t i = 0; i < n; i++) {
+        const char *e = environ[i];
+        const char *eq = strchr(e, '=');
+        if (!eq)
+            continue;
+        size_t len = (size_t)(eq - e);
+        int allowed = env_allowed(opts, e, len);
+        if (name_matches(e, len, "TMPDIR")) {
+            if (allowed) {
+                tmpdir_allowed = 1;
+            } else {
+                continue; /* replaced below */
+            }
+        } else if (!allowed && gasket_env_is_sensitive(e, len)) {
+            (*stripped)++;
+            continue;
+        }
+        env[out] = strdup(e);
+        if (!env[out])
+            goto oom;
+        out++;
+    }
+    if (!tmpdir_allowed) {
+        env[out] = strdup("TMPDIR=/private/tmp/");
+        if (!env[out])
+            goto oom;
+        out++;
+    }
+    env[out] = NULL;
+    return env;
+oom:
+    for (size_t i = 0; i < out; i++)
+        free(env[i]);
+    free(env);
+    return NULL;
+}
+
+static void free_env(char **env)
+{
+    if (!env)
+        return;
+    for (size_t i = 0; env[i]; i++)
+        free(env[i]);
+    free(env);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Seatbelt profile                                                          */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * The profile. Seatbelt evaluates the LAST matching rule, so the explicit
+ * secret denials come after every allow. It must begin with (deny default)
+ * and never contain (allow default).
+ */
+static const char PROFILE_HEAD[] =
+    "(version 1)\n"
+    "(deny default)\n"
+    "\n"
+    ";; Gasket v0.1 strict profile. Parameters: PROJECT_DIR, HOME_SSH, HOME_AWS.\n"
+    "\n"
+    ";; Processes\n"
+    "(allow process-exec)\n"
+    "(allow process-fork)\n"
+    "(allow sysctl-read)\n"
+    "(allow signal (target same-sandbox))\n"
+    "\n"
+    ";; Path resolution (stat/getcwd/realpath need metadata on ancestors).\n"
+    "(allow file-read-metadata)\n"
+    ";; dyld lists the root directory at startup; without this every exec aborts.\n"
+    "(allow file-read-data (literal \"/\"))\n"
+    "\n"
+    ";; Read-only system locations\n"
+    "(allow file-read*\n"
+    "  (subpath \"/usr\")\n"
+    "  (subpath \"/bin\")\n"
+    "  (subpath \"/sbin\")\n"
+    "  (subpath \"/System\")\n"
+    "  (subpath \"/Library\")\n"
+    "  (subpath \"/opt/homebrew\")\n"
+    "  (subpath \"/private/var/db\"))\n"
+    ";; Name-resolution tables (read-only), needed to resolve localhost.\n"
+    "(allow file-read*\n"
+    "  (literal \"/private/etc/hosts\")\n"
+    "  (literal \"/private/etc/services\")\n"
+    "  (literal \"/private/etc/protocols\")\n"
+    "  (subpath \"/private/etc/ssl\"))\n"
+    "\n"
+    ";; Standard device nodes and the controlling terminal\n"
+    "(allow file-read* file-write* file-ioctl\n"
+    "  (literal \"/dev/null\")\n"
+    "  (literal \"/dev/zero\")\n"
+    "  (literal \"/dev/tty\")\n"
+    "  (regex #\"^/dev/ttys[0-9]+$\"))\n"
+    "(allow file-read*\n"
+    "  (literal \"/dev/random\")\n"
+    "  (literal \"/dev/urandom\"))\n"
+    "\n"
+    ";; Read/write only inside the project workspace and /private/tmp\n"
+    "(allow file-read* file-write*\n"
+    "  (subpath (param \"PROJECT_DIR\"))\n"
+    "  (subpath \"/private/tmp\"))\n"
+    "\n";
+
+static const char PROFILE_NET_LOCAL[] =
+    ";; Network: localhost only (default). Use --allow-net for cloud APIs.\n"
+    "(allow network-outbound (remote ip \"localhost:*\"))\n"
+    "(allow network-inbound (local ip \"localhost:*\"))\n"
+    "(allow system-socket)\n"
+    "\n";
+
+static const char PROFILE_NET_OPEN[] =
+    ";; Network: --allow-net (outbound to any host, plus DNS and TLS trust).\n"
+    "(allow network-outbound)\n"
+    "(allow file-read*\n"
+    "  (literal \"/private/etc/resolv.conf\")\n"
+    "  (literal \"/private/var/run/resolv.conf\"))\n"
+    "(allow network-inbound (local ip \"localhost:*\"))\n"
+    "(allow system-socket)\n"
+    "(allow mach-lookup\n"
+    "  (global-name \"com.apple.dnssd.service\")\n"
+    "  (global-name \"com.apple.trustd\")\n"
+    "  (global-name \"com.apple.trustd.agent\")\n"
+    "  (global-name \"com.apple.TrustEvaluationAgent\"))\n"
+    "\n";
+
+static const char PROFILE_TAIL[] =
+    ";; Secrets: explicit denials. Evaluated last, so they override every allow.\n"
+    "(deny file-read* file-write*\n"
+    "  (subpath (param \"HOME_SSH\"))\n"
+    "  (subpath (param \"HOME_AWS\"))\n"
+    "  (regex #\".*/\\.env(\\..+)?$\"))\n";
+
+const char *gasket_profile_text(int allow_net, char *buf, size_t cap)
+{
+    int n = snprintf(buf, cap, "%s%s%s", PROFILE_HEAD,
+                     allow_net ? PROFILE_NET_OPEN : PROFILE_NET_LOCAL, PROFILE_TAIL);
+    if (n < 0 || (size_t)n >= cap)
+        return NULL;
+    return buf;
+}
+
+/* realpath() that also works for paths that do not exist yet: resolve the
+ * parent and append the last component. */
+static int resolve_path(const char *in, char out[PATH_MAX])
+{
+    if (realpath(in, out))
+        return 0;
+    if (errno != ENOENT)
+        return -1;
+    char tmp[PATH_MAX];
+    if (snprintf(tmp, sizeof(tmp), "%s", in) >= (int)sizeof(tmp))
+        return -1;
+    char *slash = strrchr(tmp, '/');
+    if (!slash || slash == tmp)
+        return -1;
+    *slash = '\0';
+    char parent[PATH_MAX];
+    if (!realpath(tmp, parent))
+        return -1;
+    if (snprintf(out, PATH_MAX, "%s/%s", parent, slash + 1) >= PATH_MAX)
+        return -1;
+    return 0;
+}
+
+static const char *home_dir(void)
+{
+    const char *h = getenv("HOME");
+    if (h && h[0] == '/')
+        return h;
+    struct passwd *pw = getpwuid(getuid());
+    return (pw && pw->pw_dir) ? pw->pw_dir : NULL;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Launch                                                                    */
+/* ------------------------------------------------------------------------ */
 
 int gasket_sandbox_run(const gasket_run_opts *opts)
 {
-    (void)opts;
-    /* Refuse rather than run the command uncontained. */
-    fputs("gasket: run: sandbox not implemented yet (milestone 2); refusing to run unsandboxed\n",
-          stderr);
-    return GASKET_EXIT_UNIMPLEMENTED;
+    char project[PATH_MAX], ssh[PATH_MAX], aws[PATH_MAX], tmp[PATH_MAX];
+
+    if (!getcwd(tmp, sizeof(tmp)) || !realpath(tmp, project)) {
+        perror("gasket: cannot resolve working directory");
+        return GASKET_EXIT_SANDBOX;
+    }
+    if (strcmp(project, "/") == 0) {
+        fputs("gasket: refusing to use / as the project workspace\n", stderr);
+        return GASKET_EXIT_SANDBOX;
+    }
+    const char *home = home_dir();
+    if (!home) {
+        fputs("gasket: cannot determine HOME\n", stderr);
+        return GASKET_EXIT_SANDBOX;
+    }
+    char home_real[PATH_MAX];
+    if (resolve_path(home, home_real) != 0) {
+        fprintf(stderr, "gasket: cannot resolve HOME %s\n", home);
+        return GASKET_EXIT_SANDBOX;
+    }
+    if (snprintf(tmp, sizeof(tmp), "%s/.ssh", home_real) >= (int)sizeof(tmp) ||
+        resolve_path(tmp, ssh) != 0 ||
+        snprintf(tmp, sizeof(tmp), "%s/.aws", home_real) >= (int)sizeof(tmp) ||
+        resolve_path(tmp, aws) != 0) {
+        fputs("gasket: cannot resolve ~/.ssh or ~/.aws\n", stderr);
+        return GASKET_EXIT_SANDBOX;
+    }
+
+    /* Write the temporary profile. */
+    static char profile[8192];
+    if (!gasket_profile_text(opts->allow_net, profile, sizeof(profile))) {
+        fputs("gasket: internal error: profile too large\n", stderr);
+        return GASKET_EXIT_SANDBOX;
+    }
+    char sb_path[] = "/private/tmp/gasket-XXXXXX.sb";
+    int fd = mkstemps(sb_path, 3);
+    if (fd < 0) {
+        perror("gasket: cannot create sandbox profile");
+        return GASKET_EXIT_SANDBOX;
+    }
+    size_t plen = strlen(profile);
+    if (write(fd, profile, plen) != (ssize_t)plen) {
+        perror("gasket: cannot write sandbox profile");
+        close(fd);
+        unlink(sb_path);
+        return GASKET_EXIT_SANDBOX;
+    }
+    close(fd);
+
+    size_t stripped = 0;
+    char **env = build_env(opts, &stripped);
+    if (!env) {
+        fputs("gasket: out of memory\n", stderr);
+        unlink(sb_path);
+        return GASKET_EXIT_SANDBOX;
+    }
+
+    /* sandbox-exec -f <sb> -D PROJECT_DIR=.. -D HOME_SSH=.. -D HOME_AWS=.. -- cmd... */
+    char d_project[PATH_MAX + 16], d_ssh[PATH_MAX + 16], d_aws[PATH_MAX + 16];
+    snprintf(d_project, sizeof(d_project), "PROJECT_DIR=%s", project);
+    snprintf(d_ssh, sizeof(d_ssh), "HOME_SSH=%s", ssh);
+    snprintf(d_aws, sizeof(d_aws), "HOME_AWS=%s", aws);
+
+    size_t fixed = 10;
+    char **argv = calloc(fixed + (size_t)opts->argc + 1, sizeof(char *));
+    if (!argv) {
+        free_env(env);
+        unlink(sb_path);
+        fputs("gasket: out of memory\n", stderr);
+        return GASKET_EXIT_SANDBOX;
+    }
+    size_t k = 0;
+    argv[k++] = (char *)SANDBOX_EXEC;
+    argv[k++] = (char *)"-f";
+    argv[k++] = sb_path;
+    argv[k++] = (char *)"-D";
+    argv[k++] = d_project;
+    argv[k++] = (char *)"-D";
+    argv[k++] = d_ssh;
+    argv[k++] = (char *)"-D";
+    argv[k++] = d_aws;
+    argv[k++] = (char *)"--";
+    for (int i = 0; i < opts->argc; i++)
+        argv[k++] = opts->argv[i];
+    argv[k] = NULL;
+
+    if (getenv("GASKET_DEBUG"))
+        fprintf(stderr, "gasket: project=%s ssh=%s aws=%s stripped_env=%zu net=%s profile=%s\n",
+                project, ssh, aws, stripped, opts->allow_net ? "open" : "localhost", sb_path);
+
+    /* Ignore terminal signals in the parent while the child runs; the child
+     * (same process group) still receives them. */
+    struct sigaction ign, old_int, old_quit;
+    memset(&ign, 0, sizeof(ign));
+    ign.sa_handler = SIG_IGN;
+    sigemptyset(&ign.sa_mask);
+    sigaction(SIGINT, &ign, &old_int);
+    sigaction(SIGQUIT, &ign, &old_quit);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("gasket: fork");
+        sigaction(SIGINT, &old_int, NULL);
+        sigaction(SIGQUIT, &old_quit, NULL);
+        free(argv);
+        free_env(env);
+        unlink(sb_path);
+        return GASKET_EXIT_SANDBOX;
+    }
+    if (pid == 0) {
+        sigaction(SIGINT, &old_int, NULL);
+        sigaction(SIGQUIT, &old_quit, NULL);
+        execve(SANDBOX_EXEC, argv, env);
+        fprintf(stderr, "gasket: cannot execute %s: %s\n", SANDBOX_EXEC, strerror(errno));
+        _exit(GASKET_EXIT_SANDBOX);
+    }
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    sigaction(SIGINT, &old_int, NULL);
+    sigaction(SIGQUIT, &old_quit, NULL);
+    free(argv);
+    free_env(env);
+    unlink(sb_path);
+
+    if (WIFEXITED(status))
+        return WEXITSTATUS(status);
+    if (WIFSIGNALED(status))
+        return 128 + WTERMSIG(status);
+    return GASKET_EXIT_SANDBOX;
 }

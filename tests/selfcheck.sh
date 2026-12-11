@@ -99,6 +99,31 @@ if [ $RC -eq $UNIMPL ]; then todo "4 Workspace escape blocked"
 elif [ $RC -ne 0 ] && [ ! -e "$T/parent/gasket_escape.tmp" ]; then pass "4 Workspace escape blocked"
 else fail "4 Workspace escape blocked" "exit=$RC; file exists: $([ -e "$T/parent/gasket_escape.tmp" ] && echo yes || echo no)"; fi
 
+# --- Milestone 2 supporting checks -------------------------------------------
+# 4b: .env files blocked (synthetic .env in the workspace).
+grun run -- cat .env
+if [ $RC -eq $UNIMPL ]; then todo "4b .env access blocked"
+elif printf '%s' "$OUT" | grep -q "$FIXTURE_MARK"; then fail "4b .env access blocked" "SYNTHETIC .env content leaked"
+elif [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -q 'Operation not permitted'; then pass "4b .env access blocked"
+else fail "4b .env access blocked" "exit=$RC; output: $OUT"; fi
+
+# 4c: sensitive env vars scrubbed; --allow-env passes a named one through.
+OUT=$(cd "$WORK" && HOME="$FAKE_HOME" GITHUB_TOKEN=gk_fake OPENAI_API_KEY=sk_fake \
+      AWS_SECRET_ACCESS_KEY=aws_fake GASKET_PLAIN=visible MY_TOKEN=allowed_fake \
+      "$GASKET" run --allow-env MY_TOKEN -- /usr/bin/env 2>&1); RC=$?
+if [ $RC -eq $UNIMPL ]; then todo "4c Environment scrubbing"
+elif printf '%s' "$OUT" | grep -qE '^(GITHUB_TOKEN|OPENAI_API_KEY|AWS_SECRET_ACCESS_KEY)='; then
+    fail "4c Environment scrubbing" "sensitive variable reached the child"
+elif printf '%s' "$OUT" | grep -q '^GASKET_PLAIN=visible$' && printf '%s' "$OUT" | grep -q '^MY_TOKEN=allowed_fake$'; then
+    pass "4c Environment scrubbing (--allow-env honoured)"
+else fail "4c Environment scrubbing" "exit=$RC"; fi
+
+# 4d: profile is strict: (deny default) first rule, never (allow default).
+PROFILE=$(strings "$GASKET" | tr -d '\r')
+if printf '%s' "$PROFILE" | grep -q '(allow default)'; then fail "4d Strict Seatbelt profile" "(allow default) present"
+elif printf '%s\n' "$PROFILE" | grep -A1 -x '(version 1)' | grep -qx '(deny default)'; then pass "4d Strict Seatbelt profile ((deny default), no (allow default))"
+else fail "4d Strict Seatbelt profile" "(deny default) not found after (version 1)"; fi
+
 # --- Check 5: JSONL recording -----------------------------------------------
 set -- "$WORK"/.gasket/runs/*.jsonl
 if [ ! -e "$1" ]; then

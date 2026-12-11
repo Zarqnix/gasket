@@ -104,6 +104,24 @@ Profile rules:
 
 Run self-checks; commit.
 
+**Implementation notes (milestone 2, verified on macOS 27.2 arm64).** Seatbelt rejects a
+profile without `(version 1)`, so `(deny default)` is the first rule after that
+mandatory declaration. Beyond the lists above, the profile needs a few narrow grants
+for ordinary tools to start at all; each was found empirically:
+
+- `file-read-metadata` everywhere and `file-read-data` on the literal `/` (dyld aborts
+  every exec without them; metadata does not expose file contents).
+- `/dev/null`, `/dev/zero`, `/dev/tty`, `/dev/ttys*` read/write; `/dev/random`,
+  `/dev/urandom` read.
+- Read-only `/private/etc/hosts`, `services`, `protocols` and `/private/etc/ssl`
+  (public CA bundle and OpenSSL config; curl will not start without them).
+- `signal` within the same sandbox.
+- `--allow-net` only: DNS/TLS lookups (`com.apple.dnssd.service`, `com.apple.trustd*`,
+  `com.apple.TrustEvaluationAgent`) and `/private/etc/resolv.conf`.
+- `TMPDIR` is set to `/private/tmp/` in the child (the only writable area outside the
+  project) unless `--allow-env TMPDIR` is given.
+- Secret denials come last because Seatbelt applies the last matching rule.
+
 ### Days 7–9 — Local flight recorder, `src/recorder.c` (milestone 3)
 
 - Pipe child stdout and stderr through Gasket; filter Apple's

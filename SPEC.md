@@ -63,7 +63,8 @@ gasket/
 ## 4. CLI
 
 ```
-gasket run [--allow-env NAME]... [--allow-net] -- <command> [args...]
+gasket run [--allow-env NAME]... [--allow-path DIR]... [--allow-net]
+           [--pty | --no-pty] -- <command> [args...]
 gasket verify <receipt.json>
 gasket --version
 gasket --help
@@ -183,6 +184,23 @@ Scripted torture tests, in controlled workspaces with synthetic secret fixtures:
 5. Modify one byte of `gasket_receipt.json`; `gasket verify` exits `1`.
 
 Run the complete self-check; commit.
+
+**Decisions (Sagar, 2026-12-11).** Real agents need more than the strict profile:
+- `--allow-path DIR` (repeatable) opens read/write on one named directory (for
+  example an agent's config dir). Its rules come before the secret denials, so
+  `~/.ssh`, `~/.aws`, `~/.gasket` and `.env` files stay blocked even inside it.
+- Terminal mode via `forkpty`: automatic when stdin and stdout are terminals
+  (`--pty` / `--no-pty` override). Output is still recorded in the run's JSONL.
+- `allow_env`, `allow_path`, `pty` and their `options_sha256` are recorded in the
+  JSONL and signed into `gasket_receipt.json`.
+- The macOS Keychain stays blocked on purpose. API keys are passed with
+  `--allow-env` instead (Claude Code: `ANTHROPIC_API_KEY`, with
+  `CLAUDE_CONFIG_DIR` pointing at a throwaway config dir).
+- v0.1 agent testing covers OpenCode (free OpenCode Zen model) and a one-prompt
+  Claude Code run. Gemini CLI and Codex CLI are not installed or tested in v0.1.
+
+`tests/torture.sh` runs scripted tests 1–5; `tests/torture.sh --agents` adds the
+real-agent runs.
 
 ### Day 14 — Packaging and launch (milestone 6)
 

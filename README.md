@@ -20,7 +20,8 @@ make            # clang -std=c11 -Wall -Wextra -O2, zero dependencies
 ## Usage
 
 ```
-gasket run [--allow-env NAME]... [--allow-net] -- <command> [args...]
+gasket run [--allow-env NAME]... [--allow-path DIR]... [--allow-net]
+           [--pty | --no-pty] -- <command> [args...]
 gasket verify <receipt.json>
 gasket --version
 gasket --help

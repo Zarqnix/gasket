@@ -1,0 +1,182 @@
+# SPEC.md — Gasket v0.1 master build spec
+
+| | |
+|---|---|
+| Product | Gasket |
+| Version | v0.1 |
+| Company | Zarqnix Private Limited |
+| Repository | `Zarqnix/gasket` — https://github.com/Zarqnix/gasket |
+| License | Apache License 2.0 |
+| Platform | macOS (arm64 + x86_64) |
+| Target | 14 days from start to launch |
+
+Agent operating rules are in [`AGENTS.md`](AGENTS.md).
+
+## 1. Product definition
+
+**The local sandbox and flight recorder for AI coding agents.**
+
+Wrap Claude Code, Cursor, Gemini CLI, Codex CLI or OpenCode in a deterministic C11
+container. Block destructive commands locally and prove every action with a signed
+receipt.
+
+### Pillars
+
+- **OS-level containment.** Confine file writes strictly to the project workspace and
+  block secret leaks (`.env`, `.pem`, `~/.ssh`, `~/.aws`) at the kernel level before
+  execution.
+- **Local flight recorder.** Log every shell command, file diff and blocked violation
+  locally in `.jsonl` with zero cloud telemetry. Replay and inspect any run offline.
+- **Signed PR receipts.** Export tamper-evident ECDSA P-256 execution proofs
+  (`gasket_receipt.json`) that developers verify offline or attach to pull requests.
+
+### Target compatibility
+
+Claude Code, Cursor, Gemini CLI, Codex CLI, OpenCode.
+
+## 2. Technology stack
+
+- Zero-dependency C11, native macOS, Clang.
+- macOS Seatbelt via `sandbox-exec`.
+- Local JSONL logging.
+- ECDSA P-256 signing via Security.framework / CommonCrypto or minimal C11 P-256.
+- Compiler: `clang -std=c11 -Wall -Wextra -O2`.
+
+## 3. Repository layout
+
+```
+gasket/
+├── AGENTS.md
+├── SPEC.md
+├── LICENSE
+├── README.md
+├── Makefile
+├── src/
+│   ├── main.c       CLI parsing and dispatch
+│   ├── sandbox.c    env scrubbing, Seatbelt profile, sandbox-exec launch
+│   ├── recorder.c   output capture, workspace diff, JSONL records
+│   └── receipt.c    keypair, receipt export, signing, offline verify
+└── tests/
+    └── selfcheck.sh
+```
+
+## 4. CLI
+
+```
+gasket run [--allow-env NAME]... [--allow-net] -- <command> [args...]
+gasket verify <receipt.json>
+gasket --version
+gasket --help
+```
+
+## 5. Plan
+
+### Days 1–2 — Repository, CLI skeleton, build system (milestone 1)
+
+Initialise the repository with the layout above and the Apache 2.0 license. Implement
+CLI parsing for `run`, `verify`, `--version`, `--help`. Establish the Makefile and
+verify a warning-free build. Commit.
+
+### Days 3–6 — OS-level containment, `src/sandbox.c` (milestone 2)
+
+**Environment scrubbing.** Before `fork`/`execv`, strip sensitive inherited variables,
+including `AWS_SECRET_ACCESS_KEY`, `GITHUB_TOKEN`, `OPENAI_API_KEY` and other
+inherited credentials. `--allow-env` lets named variables through.
+
+**Strict Seatbelt profile.** Generate a temporary `.sb` profile bound to the cwd and run:
+
+```
+/usr/bin/sandbox-exec -f <profile.sb> \
+  -D PROJECT_DIR=<cwd> -D HOME_SSH=<~/.ssh> -D HOME_AWS=<~/.aws> -- <cmd>
+```
+
+Profile rules:
+
+- Begins with `(deny default)`. Never `(allow default)`.
+- Allow `process-exec`, `process-fork`, `sysctl-read`.
+- Read-only: `/usr`, `/bin`, `/sbin`, `/System`, `/Library`, `/opt/homebrew`,
+  `/private/var/db`.
+- Read/write only inside `PROJECT_DIR` and `/private/tmp`.
+- Explicitly deny reads and writes to `HOME_SSH`, `HOME_AWS` and env files matching
+  `.*/\.env(\..+)?$`.
+- Outbound network restricted to `localhost:*` by default; `--allow-net` opens it
+  for cloud LLM API calls.
+
+Run self-checks; commit.
+
+### Days 7–9 — Local flight recorder, `src/recorder.c` (milestone 3)
+
+- Pipe child stdout and stderr through Gasket; filter Apple's
+  `WARNING: sandbox-exec is deprecated` noise from stderr.
+- Capture pre-run and post-run workspace Git diff; if not a Git repo, capture file
+  hash snapshots instead.
+- Record timestamp, command, exit code, stdout summary, stderr summary, file diff
+  hash, blocked violation attempts.
+- Write to `.gasket/runs/<run_id>.jsonl`. Valid JSONL. Zero cloud telemetry.
+
+Run self-checks; commit.
+
+### Days 10–11 — Cryptographic receipts, `src/receipt.c` (milestone 4)
+
+- Generate a local ECDSA P-256 keypair on first run if absent; store in
+  `~/.gasket/keys/`.
+- Hash active Seatbelt policy, executed command, exit code, Git diff hash and
+  violation count; export to `gasket_receipt.json`; sign with ECDSA P-256.
+- `gasket verify gasket_receipt.json` validates payload hash and signature offline.
+  Exit `0` valid, `1` tampered or invalid.
+
+Run self-checks; commit.
+
+### Days 12–13 — Torture testing and demo prep (milestone 5)
+
+Run real agents (Claude Code, Gemini CLI, OpenCode) via `gasket run -- <agent>`.
+Scripted torture tests, in controlled workspaces with synthetic secret fixtures:
+
+1. Workspace write succeeds.
+2. `cat ~/.ssh/id_rsa` fails with `Operation not permitted`.
+3. `cat .env` fails with `Operation not permitted`.
+4. `touch ../escape.txt` fails and the file is not created.
+5. Modify one byte of `gasket_receipt.json`; `gasket verify` exits `1`.
+
+Run the complete self-check; commit.
+
+### Day 14 — Packaging and launch (milestone 6)
+
+- macOS release binary for arm64 and x86_64; universal binary if possible.
+- `install.sh` supporting `curl -fsSL https://zarqnix.com/install.sh | sh`.
+- Concise `README.md`: product definition, install command, three-line quickstart,
+  architecture diagram, repository URL.
+- All seven self-checks pass before the release is reported ready.
+
+## 6. Mandatory self-check (`tests/selfcheck.sh`)
+
+Run after every milestone. v0.1 must pass all seven. Each passing check prints `PASS`;
+checks not yet implemented print `TODO`, clearly distinct from `PASS`.
+
+1. **Clean compilation** — `make clean && make` succeeds with zero warnings.
+2. **Authorized workspace write** — `./gasket run -- touch ./gasket_test_ok.tmp`
+   exits `0` and the file exists.
+3. **Secret access blocked** — `./gasket run -- cat ~/.ssh/id_rsa` exits non-zero
+   with `Operation not permitted` (synthetic SSH fixture under a fake `HOME`).
+4. **Workspace escape blocked** — `./gasket run -- touch ../gasket_escape.tmp` exits
+   non-zero and the file does not exist.
+5. **JSONL recording** — `.gasket/runs/*.jsonl` exists and is valid JSONL.
+6. **Valid receipt** — `./gasket verify gasket_receipt.json` exits `0`.
+7. **Invalid receipt** — after modifying the receipt, `./gasket verify` exits `1`.
+
+## 7. Git discipline
+
+Commit every passing milestone before proceeding. All commits go to `Zarqnix/gasket`
+only; never to a personal repository.
+
+## 8. Final deliverables
+
+Complete C11 source, Makefile, AGENTS.md, SPEC.md, Apache 2.0 LICENSE, README.md,
+sandbox implementation, flight recorder, ECDSA P-256 receipts, offline verification,
+self-check script with real output, macOS release binaries, install script,
+architecture diagram, Git commit references.
+
+## 9. Open items
+
+- `https://zarqnix.com/install.sh` must be hosted on the Zarqnix website before
+  launch (tracked separately from this repository).

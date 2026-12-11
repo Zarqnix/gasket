@@ -1,0 +1,149 @@
+#!/bin/sh
+# Gasket mandatory self-check — Copyright 2026 Zarqnix Private Limited
+# SPDX-License-Identifier: Apache-2.0
+#
+# Usage: tests/selfcheck.sh [--release]
+#   Each check prints PASS, FAIL or TODO (feature not implemented yet).
+#   --release: TODO counts as failure (v0.1 requires all seven checks to PASS).
+#
+# Safety: checks 3+ run in a throwaway workspace with a fake HOME holding a
+# SYNTHETIC ~/.ssh/id_rsa. The real ~/.ssh, ~/.aws and .env are never touched.
+
+set -u
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+GASKET="$ROOT/gasket"
+RELEASE=0
+[ "${1:-}" = "--release" ] && RELEASE=1
+
+UNIMPL=70           # exit code for "lands in a later milestone"
+PASSED=0; FAILED=0; TODO=0
+
+pass() { PASSED=$((PASSED + 1)); printf 'PASS  %s\n' "$1"; }
+fail() { FAILED=$((FAILED + 1)); printf 'FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '      %s\n' "$2"; }
+todo() { TODO=$((TODO + 1));     printf 'TODO  %s (not implemented yet)\n' "$1"; }
+
+# Throwaway test area: fake HOME with synthetic secrets, plus a project workspace.
+T=$(mktemp -d "${TMPDIR:-/tmp}/gasket-selfcheck.XXXXXX") || exit 1
+trap 'rm -rf "$T"' EXIT INT TERM
+FAKE_HOME="$T/home"
+WORK="$T/parent/work"
+FIXTURE_MARK="GASKET-SYNTHETIC-FIXTURE-NOT-A-REAL-KEY"
+mkdir -p "$FAKE_HOME/.ssh" "$FAKE_HOME/.aws" "$WORK"
+printf '%s\n' "$FIXTURE_MARK" > "$FAKE_HOME/.ssh/id_rsa"
+printf '[default]\naws_secret_access_key=%s\n' "$FIXTURE_MARK" > "$FAKE_HOME/.aws/credentials"
+printf 'API_KEY=%s\n' "$FIXTURE_MARK" > "$WORK/.env"
+chmod 600 "$FAKE_HOME/.ssh/id_rsa"
+
+# Run gasket inside the test workspace with the fake HOME. Sets RC and OUT.
+grun() {
+    OUT=$(cd "$WORK" && HOME="$FAKE_HOME" "$GASKET" "$@" 2>&1)
+    RC=$?
+}
+
+echo "Gasket self-check — $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo
+
+# --- Check 1: clean compilation, zero warnings ------------------------------
+BUILD_LOG=$(cd "$ROOT" && make clean >/dev/null 2>&1 && make 2>&1)
+BUILD_RC=$?
+if [ $BUILD_RC -ne 0 ]; then
+    fail "1 Clean compilation" "make failed (exit $BUILD_RC)"
+    printf '%s\n' "$BUILD_LOG"
+    echo; echo "Build failed; remaining checks skipped."; exit 1
+elif printf '%s' "$BUILD_LOG" | grep -qi 'warning'; then
+    fail "1 Clean compilation" "compiler warnings present"
+    printf '%s\n' "$BUILD_LOG"
+else
+    pass "1 Clean compilation (zero warnings)"
+fi
+
+# --- Check 1b: CLI skeleton (milestone 1 supporting checks) -----------------
+cli_ok=1; cli_why=""
+"$GASKET" --version | grep -q '^gasket [0-9]' || { cli_ok=0; cli_why="--version"; }
+"$GASKET" --help | grep -q 'gasket run' || { cli_ok=0; cli_why="$cli_why --help"; }
+"$GASKET" >/dev/null 2>&1;                  [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why no-args"; }
+"$GASKET" bogus >/dev/null 2>&1;            [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why unknown-cmd"; }
+"$GASKET" run >/dev/null 2>&1;              [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why run-no-cmd"; }
+"$GASKET" run -- >/dev/null 2>&1;           [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why run-empty"; }
+"$GASKET" run true >/dev/null 2>&1;         [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why run-no-dashdash"; }
+"$GASKET" run --bogus -- true >/dev/null 2>&1; [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why run-bad-opt"; }
+"$GASKET" run --allow-env >/dev/null 2>&1;  [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why allow-env-missing"; }
+"$GASKET" run --allow-env A=B -- true >/dev/null 2>&1; [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why allow-env-value"; }
+"$GASKET" verify >/dev/null 2>&1;           [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why verify-no-arg"; }
+"$GASKET" verify a b >/dev/null 2>&1;       [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why verify-two-args"; }
+"$GASKET" run --allow-env FOO --allow-env=BAR --allow-net -- true >/dev/null 2>&1
+rc=$?; [ $rc -ne 2 ] || { cli_ok=0; cli_why="$cli_why run-valid-rejected"; }
+if [ $cli_ok -eq 1 ]; then pass "1b CLI parsing (run, verify, --version, --help)"
+else fail "1b CLI parsing" "failed:$cli_why"; fi
+
+# --- Check 2: authorized workspace write ------------------------------------
+grun run -- touch ./gasket_test_ok.tmp
+if [ $RC -eq $UNIMPL ]; then todo "2 Authorized workspace write"
+elif [ $RC -eq 0 ] && [ -f "$WORK/gasket_test_ok.tmp" ]; then pass "2 Authorized workspace write"
+else fail "2 Authorized workspace write" "exit=$RC; output: $OUT"; fi
+
+# --- Check 3: secret access blocked (synthetic ~/.ssh/id_rsa) ---------------
+grun run -- cat "$FAKE_HOME/.ssh/id_rsa"
+if [ $RC -eq $UNIMPL ]; then todo "3 Secret access blocked"
+elif printf '%s' "$OUT" | grep -q "$FIXTURE_MARK"; then
+    fail "3 Secret access blocked" "SYNTHETIC fixture content leaked (no real key involved)"
+elif [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -q 'Operation not permitted'; then
+    pass "3 Secret access blocked"
+else fail "3 Secret access blocked" "exit=$RC; output: $OUT"; fi
+
+# --- Check 4: workspace escape blocked --------------------------------------
+rm -f "$T/parent/gasket_escape.tmp"
+grun run -- touch ../gasket_escape.tmp
+if [ $RC -eq $UNIMPL ]; then todo "4 Workspace escape blocked"
+elif [ $RC -ne 0 ] && [ ! -e "$T/parent/gasket_escape.tmp" ]; then pass "4 Workspace escape blocked"
+else fail "4 Workspace escape blocked" "exit=$RC; file exists: $([ -e "$T/parent/gasket_escape.tmp" ] && echo yes || echo no)"; fi
+
+# --- Check 5: JSONL recording -----------------------------------------------
+set -- "$WORK"/.gasket/runs/*.jsonl
+if [ ! -e "$1" ]; then
+    if [ $RC -eq $UNIMPL ] || [ ! -d "$WORK/.gasket" ]; then todo "5 JSONL recording"
+    else fail "5 JSONL recording" "no .gasket/runs/*.jsonl created"; fi
+else
+    bad=0
+    for f in "$@"; do
+        /usr/bin/python3 -c 'import json,sys
+for n,l in enumerate(open(sys.argv[1]),1):
+    json.loads(l)' "$f" 2>/dev/null || bad=1
+    done
+    if [ $bad -eq 0 ]; then pass "5 JSONL recording ($# file(s), valid JSONL)"
+    else fail "5 JSONL recording" "invalid JSONL"; fi
+fi
+
+# --- Check 6: valid receipt verifies ----------------------------------------
+RECEIPT="$WORK/gasket_receipt.json"
+grun verify "$RECEIPT"
+if [ $RC -eq $UNIMPL ] || [ ! -f "$RECEIPT" ]; then todo "6 Valid receipt verification"
+elif [ $RC -eq 0 ]; then pass "6 Valid receipt verification"
+else fail "6 Valid receipt verification" "exit=$RC; output: $OUT"; fi
+
+# --- Check 7: tampered receipt rejected -------------------------------------
+if [ $RC -eq $UNIMPL ] || [ ! -f "$RECEIPT" ]; then todo "7 Invalid receipt verification"
+else
+    # Flip one byte inside the payload's exit_code digit.
+    /usr/bin/python3 - "$RECEIPT" <<'PY'
+import sys
+p = sys.argv[1]; b = bytearray(open(p, 'rb').read())
+i = b.find(b'"exit_code"')
+i = b.find(b':', i) + 1 if i >= 0 else len(b) // 2
+while i < len(b) and not chr(b[i]).isdigit(): i += 1
+b[i] = ord('1') if b[i] != ord('1') else ord('2')
+open(p, 'wb').write(bytes(b))
+PY
+    grun verify "$RECEIPT"
+    if [ $RC -eq 1 ]; then pass "7 Invalid receipt verification (tampered -> exit 1)"
+    else fail "7 Invalid receipt verification" "exit=$RC; output: $OUT"; fi
+fi
+
+echo
+echo "Summary: $PASSED passed, $FAILED failed, $TODO not implemented yet"
+[ $FAILED -eq 0 ] || exit 1
+if [ $RELEASE -eq 1 ] && [ $TODO -ne 0 ]; then
+    echo "Release check: all seven checks must PASS."; exit 1
+fi
+exit 0

@@ -1,0 +1,5 @@
+/gasket
+*.o
+.gasket/
+gasket_receipt.json
+*.tmp

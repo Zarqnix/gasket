@@ -1,0 +1,135 @@
+/*
+ * Gasket — the local sandbox and flight recorder for AI coding agents.
+ * Copyright 2026 Zarqnix Private Limited
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * main.c — command-line parsing and dispatch.
+ */
+#include "gasket.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static void print_usage(FILE *out)
+{
+    fputs(
+        "Gasket " GASKET_VERSION " — the local sandbox and flight recorder for AI coding agents.\n"
+        "\n"
+        "Usage:\n"
+        "  gasket run [--allow-env NAME]... [--allow-net] -- <command> [args...]\n"
+        "  gasket verify <receipt.json>\n"
+        "  gasket --version\n"
+        "  gasket --help\n"
+        "\n"
+        "Commands:\n"
+        "  run       Run <command> inside the Gasket sandbox and record the run.\n"
+        "  verify    Verify a signed gasket_receipt.json offline.\n"
+        "            Exit 0 if valid, 1 if tampered or invalid.\n"
+        "\n"
+        "Run options:\n"
+        "  --allow-env NAME   Pass the environment variable NAME through the scrubber.\n"
+        "                     Repeatable. Also accepts --allow-env=NAME.\n"
+        "  --allow-net        Allow outbound network beyond localhost (cloud LLM APIs).\n"
+        "\n"
+        "https://github.com/Zarqnix/gasket\n",
+        out);
+}
+
+static int usage_error(const char *msg, const char *arg)
+{
+    if (arg)
+        fprintf(stderr, "gasket: %s: %s\n", msg, arg);
+    else
+        fprintf(stderr, "gasket: %s\n", msg);
+    fputs("Try 'gasket --help' for usage.\n", stderr);
+    return GASKET_EXIT_USAGE;
+}
+
+static int add_allow_env(gasket_run_opts *opts, const char *name)
+{
+    if (name == NULL || name[0] == '\0')
+        return usage_error("--allow-env requires a variable name", NULL);
+    if (strchr(name, '=') != NULL)
+        return usage_error("--allow-env takes a name, not NAME=VALUE", name);
+    if (opts->allow_env_count >= GASKET_MAX_ALLOW_ENV)
+        return usage_error("too many --allow-env options", NULL);
+    opts->allow_env[opts->allow_env_count++] = name;
+    return GASKET_EXIT_OK;
+}
+
+/* Parse `gasket run ...`; argv[0] is "run". */
+static int parse_run(int argc, char **argv, gasket_run_opts *opts)
+{
+    memset(opts, 0, sizeof(*opts));
+    int i = 1;
+    int saw_dashdash = 0;
+    for (; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "--") == 0) {
+            saw_dashdash = 1;
+            i++;
+            break;
+        } else if (strcmp(a, "--allow-net") == 0) {
+            opts->allow_net = 1;
+        } else if (strcmp(a, "--allow-env") == 0) {
+            if (i + 1 >= argc)
+                return usage_error("--allow-env requires a variable name", NULL);
+            int rc = add_allow_env(opts, argv[++i]);
+            if (rc != GASKET_EXIT_OK)
+                return rc;
+        } else if (strncmp(a, "--allow-env=", 12) == 0) {
+            int rc = add_allow_env(opts, a + 12);
+            if (rc != GASKET_EXIT_OK)
+                return rc;
+        } else if (a[0] == '-') {
+            return usage_error("unknown run option", a);
+        } else {
+            return usage_error("missing '--' before the command", a);
+        }
+    }
+    if (!saw_dashdash || i >= argc)
+        return usage_error("run requires '-- <command> [args...]'", NULL);
+    opts->argv = &argv[i];
+    opts->argc = argc - i;
+    return GASKET_EXIT_OK;
+}
+
+static int cmd_run(int argc, char **argv)
+{
+    gasket_run_opts opts;
+    int rc = parse_run(argc, argv, &opts);
+    if (rc != GASKET_EXIT_OK)
+        return rc;
+    return gasket_sandbox_run(&opts);
+}
+
+static int cmd_verify(int argc, char **argv)
+{
+    if (argc < 2)
+        return usage_error("verify requires a receipt path", NULL);
+    if (argc > 2)
+        return usage_error("verify takes exactly one receipt path", argv[2]);
+    return gasket_receipt_verify(argv[1]);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        print_usage(stderr);
+        return GASKET_EXIT_USAGE;
+    }
+    const char *cmd = argv[1];
+    if (strcmp(cmd, "--help") == 0 || strcmp(cmd, "-h") == 0 || strcmp(cmd, "help") == 0) {
+        print_usage(stdout);
+        return GASKET_EXIT_OK;
+    }
+    if (strcmp(cmd, "--version") == 0 || strcmp(cmd, "-V") == 0 || strcmp(cmd, "version") == 0) {
+        printf("gasket %s\n", GASKET_VERSION);
+        return GASKET_EXIT_OK;
+    }
+    if (strcmp(cmd, "run") == 0)
+        return cmd_run(argc - 1, argv + 1);
+    if (strcmp(cmd, "verify") == 0)
+        return cmd_verify(argc - 1, argv + 1);
+    return usage_error("unknown command", cmd);
+}

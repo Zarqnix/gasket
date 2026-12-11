@@ -240,5 +240,9 @@ architecture diagram, Git commit references.
 
 ## 9. Open items
 
-- `https://zarqnix.com/gasket/install.sh` must be hosted on the Zarqnix website before
-  launch (tracked separately from this repository).
+- `https://zarqnix.com/gasket/install.sh` must serve this repository's `install.sh`
+  (website work, tracked separately from this repository).
+- `install.sh` downloads `gasket-macos-universal.tar.gz` and its `.sha256` from the
+  latest GitHub Release of `Zarqnix/gasket`; `make release` produces both in `dist/`.
+- The binary is not yet code-signed or notarized. `curl` downloads are not
+  quarantined, so Gatekeeper does not block them, but signing is a v0.2 item.

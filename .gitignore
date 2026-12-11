@@ -3,3 +3,4 @@
 .gasket/
 gasket_receipt.json
 *.tmp
+dist/

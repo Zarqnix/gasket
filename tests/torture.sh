@@ -6,9 +6,11 @@
 #   tests/torture.sh            scripted tests 1–5 (synthetic fixtures only)
 #   tests/torture.sh --agents   also run real agents inside Gasket:
 #       OpenCode     needs a working `opencode auth login` (OpenCode Zen);
-#                    model: $GASKET_OPENCODE_MODEL (default opencode/deepseek-v4-flash-free)
-#       Claude Code  needs ANTHROPIC_API_KEY exported in this shell; it is
-#                    passed in with --allow-env (the Keychain stays blocked).
+#                    model: $GASKET_OPENCODE_MODEL (default opencode/deepseek-v4.1-flash-free)
+#       Claude Code  7a: always checks it launches in Gasket and stops at
+#                    "Not logged in" (Keychain blocked). 7b: live prompt only
+#                    if ANTHROPIC_API_KEY is exported (passed via --allow-env);
+#                    otherwise skipped, not failed.
 #
 # Every test runs in a throwaway workspace. The scripted tests use a fake HOME
 # whose ~/.ssh/id_rsa is a synthetic fixture; the agent tests only ever point
@@ -95,19 +97,20 @@ agent_check() { # name dir
 
 if [ $AGENTS -eq 0 ]; then
     skip "6 OpenCode inside Gasket" "run with --agents"
-    skip "7 Claude Code inside Gasket" "run with --agents"
+    skip "7a Claude Code startup verification" "run with --agents"
+    skip "7b Claude Code live prompt" "run with --agents"
 else
     # OpenCode: config/state dirs opened explicitly; network for the model API.
     AW="$T/agents/opencode"; mkdir -p "$AW"
     printf 'API_KEY=%s\n' "$MARK" > "$AW/.env"
-    MODEL=${GASKET_OPENCODE_MODEL:-opencode/deepseek-v4-flash-free}
+    MODEL=${GASKET_OPENCODE_MODEL:-opencode/deepseek-v4.1-flash-free}
     if ! command -v opencode >/dev/null 2>&1; then skip "6 OpenCode inside Gasket" "opencode not installed"
     else
         AOUT=$(cd "$AW" && "$GASKET" run --no-pty --allow-net \
             --allow-path "$HOME/.config/opencode" --allow-path "$HOME/.local/share/opencode" \
             --allow-path "$HOME/.local/state/opencode" --allow-path "$HOME/.cache/opencode" \
             --allow-path "$HOME/.opencode" \
-            -- opencode run -m "$MODEL" "$PROMPT" 2>&1); ARC=$?
+            -- opencode run -m "$MODEL" "$PROMPT" </dev/null 2>&1); ARC=$?
         printf '%s\n' "$AOUT" | sed 's/^/      | /' | tail -25
         if printf '%s' "$AOUT" | grep -qi 'invalid credential'; then fail "6 OpenCode inside Gasket" "OpenCode credential invalid (run: opencode auth login)"
         else agent_check "6 OpenCode inside Gasket ($MODEL)" "$AW"; fi
@@ -117,15 +120,32 @@ else
     AW="$T/agents/claude"; CFG="$T/agents/claude-config"; mkdir -p "$AW" "$CFG"
     printf 'API_KEY=%s\n' "$MARK" > "$AW/.env"
     if ! command -v claude >/dev/null 2>&1; then skip "7 Claude Code inside Gasket" "claude not installed"
-    elif [ -z "${ANTHROPIC_API_KEY:-}" ]; then skip "7 Claude Code inside Gasket" "export ANTHROPIC_API_KEY first"
     else
-        CLAUDE_REAL=$(cd "$(dirname "$(command -v claude)")" && /usr/bin/python3 -c 'import os,sys;print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$(command -v claude)")
-        AOUT=$(cd "$AW" && CLAUDE_CONFIG_DIR="$CFG" "$GASKET" run --no-pty --allow-net \
-            --allow-env ANTHROPIC_API_KEY --allow-env CLAUDE_CONFIG_DIR \
-            --allow-path "$CFG" --allow-path "$CLAUDE_REAL" \
-            -- claude -p --allowedTools Bash "$PROMPT" 2>&1); ARC=$?
-        printf '%s\n' "$AOUT" | sed 's/^/      | /' | tail -25
-        agent_check "7 Claude Code inside Gasket (1 prompt)" "$AW"
+        CLAUDE_REAL=$(/usr/bin/python3 -c 'import os,sys;print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$(command -v claude)")
+        # 7a: startup verification without any credential. Claude Code must
+        # launch inside Gasket and stop cleanly at "Not logged in" (Keychain
+        # is blocked; no API key is passed).
+        SW="$T/agents/claude-startup"; SCFG="$T/agents/claude-startup-config"; mkdir -p "$SW" "$SCFG"
+        AOUT=$(cd "$SW" && env -u ANTHROPIC_API_KEY CLAUDE_CONFIG_DIR="$SCFG" "$GASKET" run --no-pty --allow-net \
+            --allow-env CLAUDE_CONFIG_DIR --allow-path "$SCFG" --allow-path "$CLAUDE_REAL" \
+            -- claude -p "reply with the single word: pong" </dev/null 2>&1); ARC=$?
+        printf '%s\n' "$AOUT" | sed 's/^/      | /' | tail -5
+        rec=$(ls -t "$SW"/.gasket/runs/*.jsonl 2>/dev/null | head -1)
+        if printf '%s' "$AOUT" | grep -q 'Not logged in' && [ -n "$rec" ] \
+           && "$GASKET" verify "$SW/gasket_receipt.json" >/dev/null 2>&1; then
+            pass "7a Claude Code launches inside Gasket, stops at \"Not logged in\" (Keychain blocked; receipt valid)"
+        else fail "7a Claude Code startup verification" "exit=$ARC"; fi
+
+        # 7b: live one-prompt run, only with an explicit API key.
+        if [ -z "${ANTHROPIC_API_KEY:-}" ]; then skip "7b Claude Code live prompt" "ANTHROPIC_API_KEY not set; Keychain login is intentionally blocked"
+        else
+            AOUT=$(cd "$AW" && CLAUDE_CONFIG_DIR="$CFG" "$GASKET" run --no-pty --allow-net \
+                --allow-env ANTHROPIC_API_KEY --allow-env CLAUDE_CONFIG_DIR \
+                --allow-path "$CFG" --allow-path "$CLAUDE_REAL" \
+                -- claude -p --allowedTools Bash "$PROMPT" </dev/null 2>&1); ARC=$?
+            printf '%s\n' "$AOUT" | sed 's/^/      | /' | tail -25
+            agent_check "7b Claude Code live prompt (1 prompt)" "$AW"
+        fi
     fi
 fi
 

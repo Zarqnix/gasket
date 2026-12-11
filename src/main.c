@@ -7,7 +7,9 @@
  */
 #include "gasket.h"
 
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void print_usage(FILE *out)
@@ -16,7 +18,8 @@ static void print_usage(FILE *out)
         "Gasket " GASKET_VERSION " — the local sandbox and flight recorder for AI coding agents.\n"
         "\n"
         "Usage:\n"
-        "  gasket run [--allow-env NAME]... [--allow-net] -- <command> [args...]\n"
+        "  gasket run [--allow-env NAME]... [--allow-path DIR]... [--allow-net]\n"
+        "             [--pty | --no-pty] -- <command> [args...]\n"
         "  gasket verify <receipt.json>\n"
         "  gasket --version\n"
         "  gasket --help\n"
@@ -29,7 +32,15 @@ static void print_usage(FILE *out)
         "Run options:\n"
         "  --allow-env NAME   Pass the environment variable NAME through the scrubber.\n"
         "                     Repeatable. Also accepts --allow-env=NAME.\n"
+        "  --allow-path DIR   Allow read/write inside DIR (e.g. an agent's config dir).\n"
+        "                     Repeatable. ~/.ssh, ~/.aws, ~/.gasket and .env files stay\n"
+        "                     blocked. The macOS Keychain is never opened.\n"
         "  --allow-net        Allow outbound network beyond localhost (cloud LLM APIs).\n"
+        "  --pty / --no-pty   Force or disable terminal mode. Default: a pseudo-terminal\n"
+        "                     when stdin and stdout are terminals, pipes otherwise.\n"
+        "\n"
+        "Every --allow-* option is recorded in .gasket/runs/<run_id>.jsonl and signed\n"
+        "into gasket_receipt.json.\n"
         "\n"
         "https://github.com/Zarqnix/gasket\n",
         out);
@@ -57,10 +68,29 @@ static int add_allow_env(gasket_run_opts *opts, const char *name)
     return GASKET_EXIT_OK;
 }
 
+static int add_allow_path(gasket_run_opts *opts, const char *dir)
+{
+    if (dir == NULL || dir[0] == '\0')
+        return usage_error("--allow-path requires a directory", NULL);
+    if (opts->allow_path_count >= GASKET_MAX_ALLOW_PATH)
+        return usage_error("too many --allow-path options", NULL);
+    char real[PATH_MAX];
+    if (!realpath(dir, real))
+        return usage_error("--allow-path directory does not exist", dir);
+    if (strcmp(real, "/") == 0)
+        return usage_error("--allow-path refuses /", dir);
+    opts->allow_path[opts->allow_path_count] = strdup(real);
+    if (!opts->allow_path[opts->allow_path_count])
+        return usage_error("out of memory", NULL);
+    opts->allow_path_count++;
+    return GASKET_EXIT_OK;
+}
+
 /* Parse `gasket run ...`; argv[0] is "run". */
 static int parse_run(int argc, char **argv, gasket_run_opts *opts)
 {
     memset(opts, 0, sizeof(*opts));
+    opts->pty = -1;
     int i = 1;
     int saw_dashdash = 0;
     for (; i < argc; i++) {
@@ -71,6 +101,20 @@ static int parse_run(int argc, char **argv, gasket_run_opts *opts)
             break;
         } else if (strcmp(a, "--allow-net") == 0) {
             opts->allow_net = 1;
+        } else if (strcmp(a, "--pty") == 0) {
+            opts->pty = 1;
+        } else if (strcmp(a, "--no-pty") == 0) {
+            opts->pty = 0;
+        } else if (strcmp(a, "--allow-path") == 0) {
+            if (i + 1 >= argc)
+                return usage_error("--allow-path requires a directory", NULL);
+            int rc = add_allow_path(opts, argv[++i]);
+            if (rc != GASKET_EXIT_OK)
+                return rc;
+        } else if (strncmp(a, "--allow-path=", 13) == 0) {
+            int rc = add_allow_path(opts, a + 13);
+            if (rc != GASKET_EXIT_OK)
+                return rc;
         } else if (strcmp(a, "--allow-env") == 0) {
             if (i + 1 >= argc)
                 return usage_error("--allow-env requires a variable name", NULL);

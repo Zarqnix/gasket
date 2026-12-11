@@ -19,8 +19,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
+#include <util.h>
 
 extern char **environ;
 
@@ -240,11 +243,52 @@ static const char PROFILE_TAIL[] =
     "  (subpath (string-append (param \"PROJECT_DIR\") \"/.gasket\"))\n"
     "  (literal (string-append (param \"PROJECT_DIR\") \"/" GASKET_RECEIPT_FILE "\")))\n";
 
-const char *gasket_profile_text(int allow_net, char *buf, size_t cap)
+/* Append an SBPL string literal (escaping " and \\). */
+static int sbpl_str(char *buf, size_t cap, size_t *len, const char *s)
 {
-    int n = snprintf(buf, cap, "%s%s%s", PROFILE_HEAD,
-                     allow_net ? PROFILE_NET_OPEN : PROFILE_NET_LOCAL, PROFILE_TAIL);
-    if (n < 0 || (size_t)n >= cap)
+    if (*len + 1 >= cap)
+        return -1;
+    buf[(*len)++] = '"';
+    for (; *s; s++) {
+        if (*len + 3 >= cap)
+            return -1;
+        if (*s == '"' || *s == '\\')
+            buf[(*len)++] = '\\';
+        buf[(*len)++] = *s;
+    }
+    buf[(*len)++] = '"';
+    buf[*len] = '\0';
+    return 0;
+}
+
+static int append(char *buf, size_t cap, size_t *len, const char *s)
+{
+    size_t n = strlen(s);
+    if (*len + n >= cap)
+        return -1;
+    memcpy(buf + *len, s, n + 1);
+    *len += n;
+    return 0;
+}
+
+const char *gasket_profile_text(const gasket_run_opts *opts, char *buf, size_t cap)
+{
+    size_t len = 0;
+    buf[0] = '\0';
+    if (append(buf, cap, &len, PROFILE_HEAD) ||
+        append(buf, cap, &len, opts->allow_net ? PROFILE_NET_OPEN : PROFILE_NET_LOCAL))
+        return NULL;
+    if (opts->allow_path_count) {
+        if (append(buf, cap, &len, ";; --allow-path (explicit, recorded and signed)\n(allow file-read* file-write*"))
+            return NULL;
+        for (size_t i = 0; i < opts->allow_path_count; i++)
+            if (append(buf, cap, &len, "\n  (subpath ") ||
+                sbpl_str(buf, cap, &len, opts->allow_path[i]) || append(buf, cap, &len, ")"))
+                return NULL;
+        if (append(buf, cap, &len, ")\n\n"))
+            return NULL;
+    }
+    if (append(buf, cap, &len, PROFILE_TAIL))
         return NULL;
     return buf;
 }
@@ -285,8 +329,25 @@ static const char *home_dir(void)
 /* Launch                                                                    */
 /* ------------------------------------------------------------------------ */
 
-int gasket_sandbox_run(const gasket_run_opts *opts)
+static void on_winch(int sig)
 {
+    (void)sig;
+    gasket_winch_pending = 1;
+}
+
+static volatile pid_t g_child = 0;
+static void on_term(int sig)
+{
+    if (g_child > 0)
+        kill(g_child, sig); /* forward; we exit when the child does */
+}
+
+int gasket_sandbox_run(const gasket_run_opts *in_opts)
+{
+    gasket_run_opts eff = *in_opts;
+    if (eff.pty < 0)
+        eff.pty = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
+    const gasket_run_opts *opts = &eff;
     char project[PATH_MAX], ssh[PATH_MAX], aws[PATH_MAX], tmp[PATH_MAX];
 
     if (!getcwd(tmp, sizeof(tmp)) || !realpath(tmp, project)) {
@@ -316,8 +377,8 @@ int gasket_sandbox_run(const gasket_run_opts *opts)
     }
 
     /* Write the temporary profile. */
-    static char profile[8192];
-    if (!gasket_profile_text(opts->allow_net, profile, sizeof(profile))) {
+    static char profile[8192 + GASKET_MAX_ALLOW_PATH * (2 * PATH_MAX + 16)];
+    if (!gasket_profile_text(opts, profile, sizeof(profile))) {
         fputs("gasket: internal error: profile too large\n", stderr);
         return GASKET_EXIT_SANDBOX;
     }
@@ -385,11 +446,12 @@ int gasket_sandbox_run(const gasket_run_opts *opts)
     argv[k] = NULL;
 
     if (getenv("GASKET_DEBUG"))
-        fprintf(stderr, "gasket: project=%s ssh=%s aws=%s stripped_env=%zu net=%s profile=%s\n",
-                project, ssh, aws, stripped, opts->allow_net ? "open" : "localhost", sb_path);
+        fprintf(stderr, "gasket: project=%s ssh=%s aws=%s stripped_env=%zu net=%s pty=%d allow_paths=%zu profile=%s\n",
+                project, ssh, aws, stripped, opts->allow_net ? "open" : "localhost", opts->pty,
+                opts->allow_path_count, sb_path);
 
     /* Active policy = profile text + the parameter values it is bound to. */
-    static char policy[8192 + 4 * (PATH_MAX + 16)];
+    static char policy[sizeof(profile) + 4 * (PATH_MAX + 16)];
     snprintf(policy, sizeof(policy), "%s\n;; %s\n;; %s\n;; %s\n;; %s\n", profile, d_project, d_ssh,
              d_aws, d_gasket);
 
@@ -401,32 +463,39 @@ int gasket_sandbox_run(const gasket_run_opts *opts)
         return GASKET_EXIT_SANDBOX;
     }
 
-    int out_pipe[2], err_pipe[2];
-    if (pipe(out_pipe) < 0 || pipe(err_pipe) < 0) {
-        perror("gasket: pipe");
-        gasket_recorder_free(rec);
-        free(argv);
-        free_env(env);
-        unlink(sb_path);
-        return GASKET_EXIT_SANDBOX;
-    }
-
-    /* Ignore terminal signals in the parent while the child runs; the child
-     * (same process group) still receives them. */
-    struct sigaction ign, old_int, old_quit, old_pipe;
+    /* Ignore terminal signals in the parent while the child runs (the child
+     * still receives them); forward SIGTERM/SIGHUP to the child. */
+    struct sigaction ign, act, old_int, old_quit, old_pipe, old_term, old_hup, old_winch;
     memset(&ign, 0, sizeof(ign));
     ign.sa_handler = SIG_IGN;
     sigemptyset(&ign.sa_mask);
-    sigaction(SIGINT, &ign, &old_int);
-    sigaction(SIGQUIT, &ign, &old_quit);
-    sigaction(SIGPIPE, &ign, &old_pipe);
+    memset(&act, 0, sizeof(act));
+    sigemptyset(&act.sa_mask);
 
-    pid_t pid = fork();
+    int out_pipe[2] = { -1, -1 }, err_pipe[2] = { -1, -1 }, master = -1;
+    struct termios orig;
+    int have_termios = 0;
+    pid_t pid;
+
+    if (opts->pty) {
+        struct winsize ws, *wsp = NULL;
+        if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 || ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) == 0)
+            wsp = &ws;
+        have_termios = tcgetattr(STDIN_FILENO, &orig) == 0;
+        pid = forkpty(&master, NULL, have_termios ? &orig : NULL, wsp);
+    } else {
+        if (pipe(out_pipe) < 0 || pipe(err_pipe) < 0) {
+            perror("gasket: pipe");
+            gasket_recorder_free(rec);
+            free(argv);
+            free_env(env);
+            unlink(sb_path);
+            return GASKET_EXIT_SANDBOX;
+        }
+        pid = fork();
+    }
     if (pid < 0) {
-        perror("gasket: fork");
-        sigaction(SIGINT, &old_int, NULL);
-        sigaction(SIGQUIT, &old_quit, NULL);
-        sigaction(SIGPIPE, &old_pipe, NULL);
+        perror(opts->pty ? "gasket: forkpty" : "gasket: fork");
         gasket_recorder_free(rec);
         free(argv);
         free_env(env);
@@ -434,30 +503,55 @@ int gasket_sandbox_run(const gasket_run_opts *opts)
         return GASKET_EXIT_SANDBOX;
     }
     if (pid == 0) {
-        sigaction(SIGINT, &old_int, NULL);
-        sigaction(SIGQUIT, &old_quit, NULL);
-        sigaction(SIGPIPE, &old_pipe, NULL);
-        dup2(out_pipe[1], STDOUT_FILENO);
-        dup2(err_pipe[1], STDERR_FILENO);
-        close(out_pipe[0]);
-        close(out_pipe[1]);
-        close(err_pipe[0]);
-        close(err_pipe[1]);
+        if (!opts->pty) {
+            dup2(out_pipe[1], STDOUT_FILENO);
+            dup2(err_pipe[1], STDERR_FILENO);
+            close(out_pipe[0]);
+            close(out_pipe[1]);
+            close(err_pipe[0]);
+            close(err_pipe[1]);
+        }
         execve(SANDBOX_EXEC, argv, env);
         fprintf(stderr, "gasket: cannot execute %s: %s\n", SANDBOX_EXEC, strerror(errno));
         _exit(GASKET_EXIT_SANDBOX);
     }
-    close(out_pipe[1]);
-    close(err_pipe[1]);
 
-    gasket_recorder_pump(rec, out_pipe[0], err_pipe[0]);
+    g_child = pid;
+    sigaction(SIGINT, &ign, &old_int);
+    sigaction(SIGQUIT, &ign, &old_quit);
+    sigaction(SIGPIPE, &ign, &old_pipe);
+    act.sa_handler = on_term;
+    sigaction(SIGTERM, &act, &old_term);
+    sigaction(SIGHUP, &act, &old_hup);
+
+    if (opts->pty) {
+        act.sa_handler = on_winch; /* no SA_RESTART: poll() wakes with EINTR */
+        sigaction(SIGWINCH, &act, &old_winch);
+        if (have_termios) {
+            struct termios raw = orig;
+            cfmakeraw(&raw);
+            tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+        }
+        gasket_recorder_pump_pty(rec, master);
+        if (have_termios)
+            tcsetattr(STDIN_FILENO, TCSANOW, &orig);
+        sigaction(SIGWINCH, &old_winch, NULL);
+        close(master);
+    } else {
+        close(out_pipe[1]);
+        close(err_pipe[1]);
+        gasket_recorder_pump(rec, out_pipe[0], err_pipe[0]);
+    }
 
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
+    g_child = 0;
     sigaction(SIGINT, &old_int, NULL);
     sigaction(SIGQUIT, &old_quit, NULL);
     sigaction(SIGPIPE, &old_pipe, NULL);
+    sigaction(SIGTERM, &old_term, NULL);
+    sigaction(SIGHUP, &old_hup, NULL);
     free(argv);
     free_env(env);
     unlink(sb_path);

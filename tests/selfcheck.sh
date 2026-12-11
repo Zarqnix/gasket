@@ -71,6 +71,8 @@ cli_ok=1; cli_why=""
 "$GASKET" run --allow-env >/dev/null 2>&1;  [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why allow-env-missing"; }
 "$GASKET" run --allow-env A=B -- true >/dev/null 2>&1; [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why allow-env-value"; }
 "$GASKET" verify >/dev/null 2>&1;           [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why verify-no-arg"; }
+"$GASKET" run --allow-path /nonexistent/gasket -- true >/dev/null 2>&1; [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why allow-path-missing-dir"; }
+"$GASKET" run --allow-path / -- true >/dev/null 2>&1; [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why allow-path-root"; }
 "$GASKET" verify a b >/dev/null 2>&1;       [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why verify-two-args"; }
 "$GASKET" run --allow-env FOO --allow-env=BAR --allow-net -- true >/dev/null 2>&1
 rc=$?; [ $rc -ne 2 ] || { cli_ok=0; cli_why="$cli_why run-valid-rejected"; }
@@ -121,8 +123,20 @@ else fail "4c Environment scrubbing" "exit=$RC"; fi
 # 4d: profile is strict: (deny default) first rule, never (allow default).
 PROFILE=$(strings "$GASKET" | tr -d '\r')
 if printf '%s' "$PROFILE" | grep -q '(allow default)'; then fail "4d Strict Seatbelt profile" "(allow default) present"
-elif printf '%s\n' "$PROFILE" | grep -A1 -x '(version 1)' | grep -qx '(deny default)'; then pass "4d Strict Seatbelt profile ((deny default), no (allow default))"
+elif printf '%s' "$PROFILE" | grep -qE 'SecurityServer|securityd|keychain'; then fail "4d Strict Seatbelt profile" "Keychain service opened"
+elif printf '%s\n' "$PROFILE" | grep -A1 -x '(version 1)' | grep -qx '(deny default)'; then pass "4d Strict Seatbelt profile ((deny default), no (allow default), no Keychain)"
 else fail "4d Strict Seatbelt profile" "(deny default) not found after (version 1)"; fi
+
+# 4e: --allow-path widens access only to the named dir; secrets stay blocked.
+EXTRA="$T/extra"; mkdir -p "$EXTRA"
+grun run -- touch "$EXTRA/denied.tmp"; r1=$RC
+grun run --allow-path "$EXTRA" -- touch "$EXTRA/allowed.tmp"; r2=$RC
+grun run --allow-path "$FAKE_HOME" -- cat "$FAKE_HOME/.ssh/id_rsa"; r3=$RC; o3=$OUT
+if [ $r1 -eq $UNIMPL ]; then todo "4e --allow-path"
+elif [ $r1 -ne 0 ] && [ ! -e "$EXTRA/denied.tmp" ] && [ $r2 -eq 0 ] && [ -f "$EXTRA/allowed.tmp" ] \
+     && [ $r3 -ne 0 ] && ! printf '%s' "$o3" | grep -q "$FIXTURE_MARK"; then
+    pass "4e --allow-path (named dir writable; ~/.ssh still blocked under an allowed HOME)"
+else fail "4e --allow-path" "no-flag=$r1 flag=$r2 ssh-under-allowed-home=$r3"; fi
 
 # --- Check 5: JSONL recording -----------------------------------------------
 set -- "$WORK"/.gasket/runs/*.jsonl
@@ -207,6 +221,47 @@ PY
     if [ $ok -eq 1 ]; then pass "7b Signature/layout tampering rejected; signing key and receipt unwritable by child"
     else fail "7b Signature/layout tampering and key protection" "failed:$why"; fi
 fi
+
+# 8: terminal mode (forkpty) — TTY, window size, input, exit code, recording,
+#    and --allow-path/--allow-env/pty signed into the receipt.
+PTYDRIVE='import os, pty, sys, time, select, struct, fcntl, termios
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 33, 101, 0, 0))
+time.sleep(0.5); os.write(fd, b"hello\n")
+out = b""
+while True:
+    r, _, _ = select.select([fd], [], [], 10)
+    if not r: break
+    try: d = os.read(fd, 4096)
+    except OSError: break
+    if not d: break
+    out += d
+_, st = os.waitpid(pid, 0)
+sys.stdout.write(out.decode(errors="replace"))
+sys.exit(os.waitstatus_to_exitcode(st))'
+OUT=$(cd "$WORK" && HOME="$FAKE_HOME" /usr/bin/python3 -c "$PTYDRIVE" "$GASKET" run --allow-path "$EXTRA" \
+      --allow-env GASKET_SELFCHECK -- /bin/sh -c 'test -t 0 && test -t 1 && echo IS_TTY; stty size; read x; echo got:$x; exit 5' 2>&1)
+RC=$?
+LAST=$(ls -t "$WORK"/.gasket/runs/*.jsonl 2>/dev/null | head -1)
+if [ $RC -eq $UNIMPL ]; then todo "8 Terminal mode (forkpty)"
+elif [ $RC -eq 5 ] && printf '%s' "$OUT" | grep -q IS_TTY && printf '%s' "$OUT" | grep -q '33 101' \
+     && printf '%s' "$OUT" | grep -q 'got:hello' && "$GASKET" verify "$RECEIPT" >/dev/null 2>&1 \
+     && /usr/bin/python3 - "$LAST" "$RECEIPT" "$EXTRA" <<'PY'
+import json, os, sys
+recs = [json.loads(l) for l in open(sys.argv[1])]
+end = recs[-1]
+p = json.load(open(sys.argv[2]))["payload"]
+extra = os.path.realpath(sys.argv[3])
+ok = (recs[0]["pty"] is True and end["pty"] is True and end["exit_code"] == 5
+      and "got:hello" in end["stdout"]["head"]
+      and p["pty"] is True and p["allow_path"] == [extra] and p["allow_env"] == ["GASKET_SELFCHECK"]
+      and len(p["options_sha256"]) == 64 and recs[0]["options_sha256"] == p["options_sha256"])
+sys.exit(0 if ok else 1)
+PY
+then pass "8 Terminal mode (forkpty): TTY, resize, input, exit code; options signed in receipt"
+else fail "8 Terminal mode (forkpty)" "exit=$RC; output: $OUT"; fi
 
 echo
 echo "Summary: $PASSED passed, $FAILED failed, $TODO not implemented yet"

@@ -24,6 +24,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -468,6 +470,7 @@ struct gasket_recorder {
     char path[PATH_MAX];
     char project[PATH_MAX];
     int git_mode;
+    int pty;
     int64_t start_ms;
     snapshot_t pre;
     stream_t out, err;
@@ -540,6 +543,26 @@ static int contains_ci(const char *hay, size_t n, const char *needle)
 }
 
 /* Process one complete stderr line (including '\n' if present). */
+static void rec_violation(gasket_recorder *r, const char *line, size_t n, const char *source)
+{
+    if (!(contains_ci(line, n, "Operation not permitted") || contains_ci(line, n, "deny(")))
+        return;
+    r->violations++;
+    if (r->violations > MAX_VIOLATIONS)
+        return;
+    while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+        n--;
+    buf_t j = {0};
+    char ts[32];
+    iso_now(ts);
+    if (buf_fmt(&j, "{\"type\":\"violation\",\"ts\":\"%s\",\"run_id\":\"%s\",\"source\":\"%s\",\"line\":",
+                ts, r->run_id, source) == 0 &&
+        json_str_n(&j, line, n) == 0 && buf_str(&j, "}") == 0)
+        rec_write_line(r, &j);
+    buf_free(&j);
+}
+
+/* Process one complete stderr line (including '\n' if present). */
 static void rec_err_line(gasket_recorder *r, const char *line, size_t n)
 {
     if (contains_ci(line, n, "sandbox-exec is deprecated")) {
@@ -548,21 +571,7 @@ static void rec_err_line(gasket_recorder *r, const char *line, size_t n)
     }
     write_all(STDERR_FILENO, line, n);
     stream_feed(&r->err, line, n);
-
-    if (contains_ci(line, n, "Operation not permitted") || contains_ci(line, n, "deny(")) {
-        r->violations++;
-        if (r->violations <= MAX_VIOLATIONS) {
-            buf_t j = {0};
-            char ts[32];
-            iso_now(ts);
-            size_t len = n && line[n - 1] == '\n' ? n - 1 : n;
-            if (buf_fmt(&j, "{\"type\":\"violation\",\"ts\":\"%s\",\"run_id\":\"%s\",\"source\":\"stderr\",\"line\":",
-                        ts, r->run_id) == 0 &&
-                json_str_n(&j, line, len) == 0 && buf_str(&j, "}") == 0)
-                rec_write_line(r, &j);
-            buf_free(&j);
-        }
-    }
+    rec_violation(r, line, n, "stderr");
 }
 
 static void rec_err_feed(gasket_recorder *r, const char *data, size_t n)
@@ -649,6 +658,9 @@ gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *
     unsigned char md[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256_Final(md, &ctx);
     digest_hex(md, r->result.command_sha256);
+    r->pty = opts->pty == 1;
+    r->result.pty = r->pty;
+    gasket_options_sha256(opts, r->pty, r->result.options_sha256);
 
     buf_t j = {0};
     char ts[32];
@@ -669,7 +681,15 @@ gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *
             rc |= buf_str(&j, ",");
         rc |= json_str(&j, opts->allow_env[i]);
     }
-    rc |= buf_fmt(&j, "],\"env_stripped\":%zu,\"policy_sha256\":\"%s\","
+    rc |= buf_str(&j, "],\"allow_path\":[");
+    for (size_t i = 0; i < opts->allow_path_count; i++) {
+        if (i)
+            rc |= buf_str(&j, ",");
+        rc |= json_str(&j, opts->allow_path[i]);
+    }
+    rc |= buf_fmt(&j, "],\"pty\":%s,\"options_sha256\":\"%s\"", opts->pty == 1 ? "true" : "false",
+                  r->result.options_sha256);
+    rc |= buf_fmt(&j, ",\"env_stripped\":%zu,\"policy_sha256\":\"%s\","
                       "\"workspace\":{\"mode\":\"%s\",\"files\":%zu,\"manifest_sha256\":\"%s\"",
                   env_stripped, policy_hash, r->git_mode ? "git" : "snapshot", r->pre.n,
                   r->pre.manifest_hash);
@@ -726,6 +746,107 @@ void gasket_recorder_pump(gasket_recorder *r, int out_fd, int err_fd)
     }
 }
 
+/* Canonical hash of everything that widened the sandbox for this run. */
+void gasket_options_sha256(const gasket_run_opts *opts, int pty, char out[65])
+{
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    const char *net = opts->allow_net ? "allow_net=1\n" : "allow_net=0\n";
+    CC_SHA256_Update(&ctx, net, (CC_LONG)strlen(net));
+    for (size_t i = 0; i < opts->allow_env_count; i++) {
+        CC_SHA256_Update(&ctx, "allow_env=", 10);
+        CC_SHA256_Update(&ctx, opts->allow_env[i], (CC_LONG)strlen(opts->allow_env[i]));
+        CC_SHA256_Update(&ctx, "\n", 1);
+    }
+    for (size_t i = 0; i < opts->allow_path_count; i++) {
+        CC_SHA256_Update(&ctx, "allow_path=", 11);
+        CC_SHA256_Update(&ctx, opts->allow_path[i], (CC_LONG)strlen(opts->allow_path[i]));
+        CC_SHA256_Update(&ctx, "\n", 1);
+    }
+    CC_SHA256_Update(&ctx, pty ? "pty=1\n" : "pty=0\n", 6);
+    unsigned char md[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(md, &ctx);
+    digest_hex(md, out);
+}
+
+volatile sig_atomic_t gasket_winch_pending = 0;
+
+/* Remove complete "WARNING: sandbox-exec is deprecated..." lines from a chunk. */
+static size_t strip_deprecation(gasket_recorder *r, char *data, size_t n)
+{
+    const char *needle = "WARNING: sandbox-exec is deprecated";
+    size_t m = strlen(needle);
+    size_t i = 0;
+    while (i + m <= n) {
+        if (memcmp(data + i, needle, m) == 0) {
+            size_t e = i + m;
+            while (e < n && data[e] != '\n')
+                e++;
+            if (e < n)
+                e++;
+            memmove(data + i, data + e, n - e);
+            n -= e - i;
+            r->filtered++;
+        } else {
+            i++;
+        }
+    }
+    return n;
+}
+
+/*
+ * Terminal mode: relay the user's keystrokes to the pseudo-terminal and the
+ * child's terminal output to our stdout, recording it as "stdout" (stdout and
+ * stderr are one stream on a terminal). Returns when the child closes it.
+ */
+void gasket_recorder_pump_pty(gasket_recorder *r, int master)
+{
+    struct pollfd pfd[2] = { { STDIN_FILENO, POLLIN, 0 }, { master, POLLIN, 0 } };
+    char chunk[16384];
+    char line[LINE_MAX_BUF];
+    size_t line_len = 0;
+    for (;;) {
+        if (gasket_winch_pending) {
+            gasket_winch_pending = 0;
+            struct winsize ws;
+            if (ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) == 0)
+                ioctl(master, TIOCSWINSZ, &ws);
+        }
+        int n = poll(pfd, 2, -1);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (pfd[0].fd >= 0 && (pfd[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+            ssize_t got = read(STDIN_FILENO, chunk, sizeof(chunk));
+            if (got > 0)
+                write_all(master, chunk, (size_t)got);
+            else if (got == 0 || errno != EINTR)
+                pfd[0].fd = -1; /* stdin closed: stop relaying input */
+        }
+        if (pfd[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            ssize_t got = read(master, chunk, sizeof(chunk));
+            if (got < 0 && errno == EINTR)
+                continue;
+            if (got <= 0)
+                break; /* EIO once the child side is closed */
+            size_t len = strip_deprecation(r, chunk, (size_t)got);
+            write_all(STDOUT_FILENO, chunk, len);
+            stream_feed(&r->out, chunk, len);
+            for (size_t i = 0; i < len; i++) {
+                line[line_len++] = chunk[i];
+                if (chunk[i] == '\n' || line_len == sizeof(line)) {
+                    rec_violation(r, line, line_len, "pty");
+                    line_len = 0;
+                }
+            }
+        }
+    }
+    if (line_len)
+        rec_violation(r, line, line_len, "pty");
+}
+
 int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_result **result)
 {
     snapshot_t post;
@@ -746,8 +867,9 @@ int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_resu
     char ts[32];
     iso_now(ts);
     int e = buf_fmt(&j, "{\"type\":\"run_end\",\"ts\":\"%s\",\"run_id\":\"%s\",\"exit_code\":%d,"
-                        "\"duration_ms\":%lld,\"stdout\":",
-                    ts, r->run_id, exit_code, (long long)(now_ms() - r->start_ms));
+                        "\"duration_ms\":%lld,\"pty\":%s,\"stdout\":",
+                    ts, r->run_id, exit_code, (long long)(now_ms() - r->start_ms),
+                    r->pty ? "true" : "false");
     e |= stream_json(&j, &r->out);
     e |= buf_str(&j, ",\"stderr\":");
     e |= stream_json(&j, &r->err);

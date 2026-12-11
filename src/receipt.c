@@ -386,9 +386,24 @@ int gasket_receipt_write(const char *project, const gasket_run_opts *opts,
     snprintf(num, sizeof(num), ",\"exit_code\":%d,\"diff_sha256\":", res->exit_code);
     e |= jraw(&p, &plen, &pcap, num);
     e |= jstr(&p, &plen, &pcap, res->diff_sha256);
-    snprintf(num, sizeof(num), ",\"violation_count\":%zu,\"allow_net\":%s}", res->violation_count,
-             opts->allow_net ? "true" : "false");
+    snprintf(num, sizeof(num), ",\"violation_count\":%zu,\"allow_net\":%s,\"allow_env\":[",
+             res->violation_count, opts->allow_net ? "true" : "false");
     e |= jraw(&p, &plen, &pcap, num);
+    for (size_t i = 0; i < opts->allow_env_count; i++) {
+        if (i)
+            e |= jraw(&p, &plen, &pcap, ",");
+        e |= jstr(&p, &plen, &pcap, opts->allow_env[i]);
+    }
+    e |= jraw(&p, &plen, &pcap, "],\"allow_path\":[");
+    for (size_t i = 0; i < opts->allow_path_count; i++) {
+        if (i)
+            e |= jraw(&p, &plen, &pcap, ",");
+        e |= jstr(&p, &plen, &pcap, opts->allow_path[i]);
+    }
+    e |= jraw(&p, &plen, &pcap, res->pty ? "],\"pty\":true,\"options_sha256\":"
+                                          : "],\"pty\":false,\"options_sha256\":");
+    e |= jstr(&p, &plen, &pcap, res->options_sha256);
+    e |= jraw(&p, &plen, &pcap, "}");
     if (e) {
         free(p);
         fputs("gasket: out of memory\n", stderr);

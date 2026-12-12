@@ -327,6 +327,10 @@ const char *gasket_git_profile(const char *git, const char *project, char *buf, 
     static const char *const names[] = { ".git", ".gitignore", ".gitattributes" };
     size_t rules = len;
     for (;;) {
+        /* Listing the folder itself: git steps up through it to find .git. */
+        if (append(buf, cap, &len, "(allow file-read-data (literal ") ||
+            sbpl_str(buf, cap, &len, dir) || append(buf, cap, &len, "))\n"))
+            return NULL;
         for (size_t i = 0; i < 3; i++) {
             if (snprintf(path, sizeof(path), "%s/%s", dir, names[i]) >= (int)sizeof(path))
                 return NULL;

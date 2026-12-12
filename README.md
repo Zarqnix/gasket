@@ -169,18 +169,11 @@ gasket --help
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A["gasket run"] --> B["Remove<br/>credentials"]
-    B --> C["Run agent in<br/>macOS sandbox"]
-    C --> D["Save run<br/>record"]
-    D --> E["Sign<br/>receipt"]
-```
-
-Gasket removes credential variables, takes a snapshot of the project, and starts the agent under
-Apple's `sandbox-exec` with a deny-by-default profile. macOS then allows or refuses each access.
-When the run ends, Gasket compares the project with the snapshot, saves the record and signs the
-receipt.
+1. **Prepare.** Gasket removes credential variables and takes a snapshot of the project.
+2. **Contain.** It starts the agent under Apple's `sandbox-exec` with a deny-by-default profile.
+   macOS then allows or refuses each access.
+3. **Record.** When the run ends, it compares the project with the snapshot and saves the record.
+4. **Sign.** It signs the receipt with a key the agent cannot read.
 
 | Default policy | |
 |---|---|

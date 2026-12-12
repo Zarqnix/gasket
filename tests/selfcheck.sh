@@ -139,7 +139,7 @@ elif [ $r1 -ne 0 ] && [ ! -e "$EXTRA/denied.tmp" ] && [ $r2 -eq 0 ] && [ -f "$EX
 else fail "4e --allow-path" "no-flag=$r1 flag=$r2 ssh-under-allowed-home=$r3"; fi
 
 # 4f: programs planted in the project's Git configuration never run outside the
-# sandbox when Gasket itself calls git after the run (fixed in v0.1.1).
+# sandbox when Gasket itself calls git after the run.
 GP="$T/gitparent/proj"; mkdir -p "$GP"
 (cd "$GP" && git init -q && echo x > f && git add f \
     && git -c user.name=t -c user.email=t@example.invalid commit -qm init) >/dev/null 2>&1

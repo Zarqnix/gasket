@@ -9,7 +9,7 @@
 #include <signal.h>
 #include <stddef.h>
 
-#define GASKET_VERSION "0.1.1"
+#define GASKET_VERSION "0.1.0"
 
 /* Exit codes used by the CLI. */
 enum {

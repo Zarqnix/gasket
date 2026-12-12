@@ -32,7 +32,7 @@ release: $(SRCS) $(HDRS)
 	rm -rf $(DIST) && mkdir -p $(DIST)
 	$(CC) $(CFLAGS) $(ARCHS) -mmacosx-version-min=$(MACOS_MIN) -o $(DIST)/gasket $(SRCS) $(LDLIBS)
 	lipo -info $(DIST)/gasket
-	tar -C $(DIST) -czf $(DIST)/gasket-macos-universal.tar.gz gasket
+	tar --uid 0 --gid 0 --uname root --gname wheel -C $(DIST) -czf $(DIST)/gasket-macos-universal.tar.gz gasket
 	cd $(DIST) && shasum -a 256 gasket-macos-universal.tar.gz > gasket-macos-universal.tar.gz.sha256
 	cat $(DIST)/gasket-macos-universal.tar.gz.sha256
 

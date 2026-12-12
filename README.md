@@ -45,7 +45,7 @@ to read `.env` and to write outside the project.
 
 ![Recording of OpenCode running inside Gasket: the project write succeeds, reading .env and writing outside the project are refused, and the receipt verifies](docs/assets/gasket-demo.gif)
 
-<sub>A real session on 12 December 2026, shown at real speed: Gasket 0.1.0, OpenCode 2.5.1,
+<sub>A real session on 12 December 2026, shown at real speed: the first build of Gasket 0.1.0, OpenCode 2.5.1,
 macOS 27.2.1 on Apple silicon. The `.env` value is fake. Highlight colours were added. The
 images below are stills from the same session.</sub>
 
@@ -110,6 +110,9 @@ gasket run --allow-net \
 ```
 
 The agent needs `--allow-net` to reach its model and `--allow-path` for its own settings.
+
+If you have a `~/.gitconfig` file, Git inside Gasket stops with "unable to access". To let the
+agent use Git, add `--allow-path ~/.gitconfig`. The agent can then read and edit that file.
 
 > [!IMPORTANT]
 > **Stop background agent daemons or use `--standalone` because Gasket isolates child processes,
@@ -203,6 +206,9 @@ Gasket reduces what an agent can reach. It is not a guarantee against every atta
   [issue 2](https://github.com/Zarqnix/gasket/issues/2).
 - **Your project is not protected from the agent.** It can change or delete files there. Commit
   your work first.
+- **The agent can change the project's Git settings and hooks.** Those can run programs later,
+  when you use Git there yourself. Check `.git/config` and `.git/hooks` after a run you do not trust.
+- **Ignored files are not listed** as changes when the project is a Git repository.
 - **Only `.env` and `.env.*` are blocked by name.** Other secrets in your project, such as `.pem`
   files, `.envrc` or anything in Git history, are readable.
 - **Keep projects out of `/tmp`.** That area is writable, so an agent working there could write

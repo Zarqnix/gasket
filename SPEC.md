@@ -210,6 +210,11 @@ Stop background agent daemons or use `--standalone` because Gasket isolates chil
 processes, not pre-existing host services. Containing them is to be investigated for
 v0.2 and is not part of v0.1.0.
 
+**Security fix (2026-12-12).** The first v0.1.0 build called `git` outside the sandbox after a
+run. An agent could edit the project's Git configuration (`core.fsmonitor`, `textconv`, filters)
+and have that call run a program. Gasket's own `git` calls now run under a separate read-only
+profile: no fork, no exec except `git`, no writes, no network. Self-check 4f covers this.
+
 ### Day 14 — Packaging and launch (milestone 6)
 
 - macOS release binary for arm64 and x86_64; universal binary if possible.

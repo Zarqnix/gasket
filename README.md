@@ -203,7 +203,7 @@ Gasket reduces what an agent can reach. It is not a guarantee against every atta
 
 - **Background services are not contained.** The agent can reach services already running on
   `localhost`. What they do is neither sandboxed nor recorded. See
-  [issue 2](https://github.com/Zarqnix/gasket/issues/2).
+  [issue 1](https://github.com/Zarqnix/gasket/issues/1).
 - **Your project is not protected from the agent.** It can change or delete files there. Commit
   your work first.
 - **The agent can change the project's Git settings and hooks.** Those can run programs later,

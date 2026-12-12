@@ -1,0 +1,61 @@
+# Gasket CI — Copyright 2026 Zarqnix Private Limited — SPDX-License-Identifier: Apache-2.0
+#
+# Runs on every pull request and every push to main. Both jobs must pass before a change merges.
+#   build-and-test  release flags plus -Werror, then the mandatory self-check and the scripted
+#                   torture tests (synthetic fixtures only; never the --agents mode).
+#   sanitizers      AddressSanitizer + UndefinedBehaviorSanitizer build, then the same checks.
+#
+# tests/selfcheck.sh rebuilds with `make clean && make`. Variable definitions in MAKEFLAGS
+# act like command-line overrides, so that rebuild also uses the flags set here.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build (-Werror), self-check, torture tests
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      MAKEFLAGS: CFLAGS=-std=c11\ -Wall\ -Wextra\ -Werror\ -O2
+    steps:
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: clang --version && sw_vers
+      - name: Build
+        run: make clean && make
+      - name: Self-check (release mode, all checks must PASS)
+        run: tests/selfcheck.sh --release
+      - name: Torture tests (scripted)
+        run: tests/torture.sh
+      - name: Universal release build
+        run: make release
+
+  sanitizers:
+    name: ASan + UBSan build, self-check, torture tests
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      MAKEFLAGS: >-
+        CFLAGS=-std=c11\ -Wall\ -Wextra\ -Werror\ -O1\ -g\ -fno-omit-frame-pointer\ -fsanitize=address,undefined\ -fno-sanitize-recover=all
+        LDFLAGS=-fsanitize=address,undefined
+      ASAN_OPTIONS: halt_on_error=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: make clean && make
+      - name: Self-check under sanitizers
+        run: tests/selfcheck.sh --release
+      - name: Torture tests under sanitizers
+        run: tests/torture.sh

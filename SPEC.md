@@ -206,6 +206,9 @@ real-agent runs.
 Gasket reaches a service started outside it over `localhost`, which the spec allows, so
 that work is not contained (reproduced with a synthetic `.env`). v0.1.0 documents
 `opencode service stop` and `opencode --standalone`; the torture test uses `--standalone`.
+Stop background agent daemons or use `--standalone`, because Gasket isolates child
+processes, not pre-existing host services. Containing them is to be investigated for
+v0.2 and is not part of v0.1.0.
 
 ### Day 14 — Packaging and launch (milestone 6)
 

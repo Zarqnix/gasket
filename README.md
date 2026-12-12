@@ -117,8 +117,10 @@ ECDSA P-256 signature with Security.framework, and needs no network.
 - The agent can still change or delete files inside your project. Commit first.
 - Only `.env` and `.env.*` are blocked by name. Other secrets in the project, such as
   `.pem` files or `.envrc`, are readable. So are secrets committed to Git history.
-- Only the process Gasket starts, and its children, are sandboxed. The agent can reach
-  services already running on `localhost`, and what they do is not contained or recorded.
+- **Stop background agent daemons or use `--standalone`, because Gasket isolates child
+  processes, not pre-existing host services.** The agent can reach
+  services already running on `localhost`. What they do is not contained or recorded, and
+  the receipt still verifies.
 - `/private/tmp` (also `/tmp`) is writable. Do not keep your project there: the agent
   could then write outside it.
 - `--allow-net` opens all outbound network, not only your model provider.

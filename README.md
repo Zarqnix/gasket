@@ -170,16 +170,17 @@ gasket --help
 ## How it works
 
 ```mermaid
-flowchart TD
-    A["gasket run -- agent"] --> B["Remove credential variables<br/>and snapshot the project"]
-    B --> C["Start the agent under sandbox-exec<br/>with a deny-by-default profile"]
-    C --> D{"macOS checks<br/>each access"}
-    D -->|Allowed| E["Project files, /private/tmp,<br/>--allow-path folders"]
-    D -->|Refused| F["~/.ssh, ~/.aws, .env files,<br/>writes elsewhere"]
-    C --> G["Run ends"]
-    G --> H[".gasket/runs/ID.jsonl<br/>local record"]
-    G --> I["gasket_receipt.json<br/>signed receipt"]
+flowchart LR
+    A["gasket run"] --> B["Remove<br/>credentials"]
+    B --> C["Run agent in<br/>macOS sandbox"]
+    C --> D["Save run<br/>record"]
+    D --> E["Sign<br/>receipt"]
 ```
+
+Gasket removes credential variables, takes a snapshot of the project, and starts the agent under
+Apple's `sandbox-exec` with a deny-by-default profile. macOS then allows or refuses each access.
+When the run ends, Gasket compares the project with the snapshot, saves the record and signs the
+receipt.
 
 | Default policy | |
 |---|---|

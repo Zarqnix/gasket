@@ -1,17 +1,53 @@
-# Gasket
+<p align="center">
+  <a href="https://zarqnix.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/zarqnix-white.png">
+      <img src="docs/assets/zarqnix-black.png" alt="Zarqnix" width="180">
+    </picture>
+  </a>
+</p>
 
-**The local sandbox and flight recorder for AI coding agents.**
+<h1 align="center">Gasket</h1>
 
-Run an AI coding agent inside a macOS Seatbelt sandbox, keep a local record of the run,
-and get a signed receipt for it. Written in C11 with no third-party dependencies.
+<p align="center"><strong>The local sandbox and flight recorder for AI coding agents.</strong></p>
 
-- **OS-level containment.** Writes are confined to the project, `/private/tmp` and any
-  folder you allow. `~/.ssh`, `~/.aws`, `.env` and `.env.*` files are blocked by the
-  operating system, not by asking the agent to behave.
-- **Local flight recorder.** The command, output summary, workspace changes and detected
-  blocked attempts go to `.gasket/runs/<run_id>.jsonl`. Gasket sends no telemetry.
-- **Signed receipts.** Each run writes `gasket_receipt.json`, signed with ECDSA P-256.
-  Anyone can check offline that it has not been altered.
+<p align="center">
+  <a href="https://github.com/Zarqnix/gasket/actions/workflows/ci.yml"><img src="https://github.com/Zarqnix/gasket/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="https://github.com/Zarqnix/gasket/releases/latest"><img src="https://img.shields.io/github/v/release/Zarqnix/gasket" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Zarqnix/gasket" alt="Apache 2.0 license"></a>
+  <img src="https://img.shields.io/badge/platform-macOS-lightgrey" alt="Platform: macOS">
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#platform-and-agent-support">Support</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#known-limitations">Limitations</a>
+</p>
+
+Gasket runs an AI coding agent inside a macOS sandbox, keeps a local record of the run, and
+signs a receipt you can verify offline.
+
+- **Containment by the operating system.** Writes are limited to your project, `/private/tmp`
+  and any folder you allow. `~/.ssh`, `~/.aws`, `.env` and `.env.*` files are blocked.
+- **A local flight recorder.** Each run saves its command, an output summary, the files that
+  changed and detected blocked attempts. Gasket sends no telemetry.
+- **Signed receipts.** Each run produces a receipt signed with ECDSA P-256. Anyone can check
+  offline that it has not been altered.
+
+Gasket is written in C11 with no third-party dependencies.
+
+## Demo
+
+OpenCode running inside Gasket. It writes a file in the project, then is refused when it tries
+to read `.env` and to write outside the project.
+
+![Recording of OpenCode running inside Gasket: the project write succeeds, reading .env and writing outside the project are refused, and the receipt verifies](docs/assets/gasket-demo.gif)
+
+<sub>A real session on 12 December 2026, shown at real speed: Gasket 0.1.0, OpenCode 2.5.1,
+macOS 27.2.1 on Apple silicon. The `.env` value is fake. Highlight colours were added. The
+images below are stills from the same session.</sub>
 
 ## Install
 
@@ -19,130 +55,192 @@ and get a signed receipt for it. Written in C11 with no third-party dependencies
 curl -fsSL https://zarqnix.com/gasket/install.sh | sh
 ```
 
-The installer checks the download's SHA-256 and does not use sudo. Or build from source
-with `make` (needs Apple's Command Line Tools).
+The [installer](install.sh) downloads the latest [release](https://github.com/Zarqnix/gasket/releases),
+checks its SHA-256 and installs to `/usr/local/bin` if that is writable, otherwise to
+`~/.local/bin`. It does not use sudo. Set `GASKET_INSTALL_DIR` to choose another folder.
 
-Use the command above rather than downloading the archive in a browser: v0.1.0 is not
-signed or notarized by Apple, so macOS stops a browser-downloaded copy from running.
+> [!NOTE]
+> Use the command above rather than downloading the archive in a browser. v0.1.0 is not signed
+> or notarized by Apple, so macOS stops a browser-downloaded copy from running.
+
+<details>
+<summary>Build from source, or uninstall</summary>
+
+Building needs Apple's Command Line Tools (`xcode-select --install`).
+
+```sh
+git clone https://github.com/Zarqnix/gasket.git
+cd gasket && make
+./gasket --version
+```
+
+To uninstall, delete the `gasket` program (`command -v gasket` shows where it is). Your signing
+key is in `~/.gasket`, and each project's records are in its `.gasket` folder.
+
+</details>
 
 ## Quickstart
 
-See the sandbox work, no agent needed:
+### 1. See the sandbox work
+
+No agent or account needed. Use a folder outside `/tmp`.
 
 ```sh
-mkdir gasket-demo && cd gasket-demo && echo "KEY=not-a-real-secret" > .env
-gasket run -- cat .env                        # cat: .env: Operation not permitted
-gasket verify gasket_receipt.json             # exit 0 = valid, 1 = altered
+mkdir gasket-demo && cd gasket-demo
+echo "API_KEY=not-a-real-secret" > .env
+gasket run -- cat .env
 ```
 
-Run OpenCode (start it once without Gasket first, so it is logged in and its folders exist):
+![The same file is readable normally, and refused with Operation not permitted inside Gasket](docs/assets/screenshot-blocked.png)
+
+### 2. Run an agent
+
+For [OpenCode](https://opencode.ai), start it once without Gasket first, so it is logged in and
+its folders exist. Then, in your project:
 
 ```sh
-cd your-project
-opencode service stop                         # important, see below
+opencode service stop
+
 gasket run --allow-net \
-  --allow-path ~/.config/opencode --allow-path ~/.local/share/opencode \
-  --allow-path ~/.local/state/opencode --allow-path ~/.cache/opencode \
+  --allow-path ~/.config/opencode \
+  --allow-path ~/.local/share/opencode \
+  --allow-path ~/.local/state/opencode \
+  --allow-path ~/.cache/opencode \
   -- opencode --standalone
 ```
 
-Agents need `--allow-net` to reach their model, and `--allow-path` for their own config
-folders. Without those folders OpenCode exits with `EPERM`.
+The agent needs `--allow-net` to reach its model and `--allow-path` for its own settings.
 
-**Always use `--standalone` with OpenCode, and stop its background service first.**
-OpenCode 2 can hand work to a background service. If that service was started outside
-Gasket, its commands are not sandboxed, even though the receipt is still valid.
+> [!IMPORTANT]
+> **Stop background agent daemons or use `--standalone` because Gasket isolates child processes,
+> not pre-existing host services.** If OpenCode hands work to a service that was started outside
+> Gasket, that work is not sandboxed, and the receipt still verifies.
 
-### What has been tested
+![OpenCode inside Gasket: the project write works, while reading .env and creating a file in the parent folder are refused](docs/assets/screenshot-opencode.png)
 
-| | Status in v0.1.0 |
+### 3. Verify the receipt
+
+```sh
+gasket verify gasket_receipt.json
+```
+
+![gasket verify reports the receipt as VALID](docs/assets/screenshot-verify.png)
+
+## Platform and agent support
+
+| Platform | Status in v0.1.0 |
 |---|---|
-| OpenCode 2.5.1 | Works with `--standalone`: live prompt and interactive screen, on macOS 27.2 (Apple silicon) |
-| Claude Code 2.1.191 | Starts inside Gasket. A live prompt is untested; it needs `ANTHROPIC_API_KEY` via `--allow-env`, because the Keychain is blocked |
-| Cursor, Gemini CLI, Codex CLI | Not tested |
-| Intel Macs | The binary includes x86_64 and targets macOS 13+, but has not been run on Intel |
+| macOS, Apple silicon | **Supported.** Tested on macOS 27.2.1 |
+| macOS, Intel | Included in the universal binary, but not yet run on an Intel Mac |
+| Linux | Not supported |
+| Windows | Not supported |
 
-## Usage
+The binary targets macOS 13 and later. Gasket depends on Apple's Seatbelt sandbox and Security
+framework, so it does not build or run on Linux or Windows.
+
+| Agent | Status in v0.1.0 |
+|---|---|
+| OpenCode 2.5.1 | **Works** with `--standalone`, for single prompts and the interactive screen |
+| Claude Code 2.1.191 | Starts inside Gasket. A live prompt is untested. It needs `ANTHROPIC_API_KEY` passed with `--allow-env`, because Gasket blocks the Keychain |
+| Cursor, Gemini CLI, Codex CLI | Not tested |
+
+## Command reference
 
 ```
-gasket run [--allow-env NAME]... [--allow-path DIR]... [--allow-net]
-           [--pty | --no-pty] -- <command> [args...]
+gasket run [options] -- <command> [args...]
 gasket verify <receipt.json>
 gasket --version
 gasket --help
 ```
 
-| Option | Effect |
+| Option for `run` | Effect |
 |---|---|
-| `--allow-net` | Outbound network beyond `localhost` (cloud LLM APIs). Off by default. |
-| `--allow-env NAME` | Pass one scrubbed variable through, e.g. an API key. Repeatable. |
-| `--allow-path DIR` | Read/write one extra directory, e.g. an agent's config dir. Repeatable. Secrets inside it stay blocked. |
-| `--pty` / `--no-pty` | Force terminal mode on or off (default: on when run from a terminal). |
+| `--allow-net` | Allow outbound network access beyond `localhost`. Off by default. |
+| `--allow-path DIR` | Allow reading and writing one more folder. Repeatable. `~/.ssh`, `~/.aws`, `~/.gasket` and `.env` files stay blocked, even inside it. |
+| `--allow-env NAME` | Pass through one environment variable that would otherwise be removed, such as an API key. Repeatable. |
+| `--pty`, `--no-pty` | Turn terminal mode on or off. By default it is on when you run Gasket from a terminal. |
 
-Every `--allow-*` choice is written to the run record and signed into the receipt.
-The macOS Keychain is never opened to the sandboxed agent.
+| Exit code | Meaning |
+|---|---|
+| The command's own code | `run` finished. If a signal stopped the command, the code is 128 plus the signal number. |
+| `0` / `1` | `verify`: the receipt is valid / altered, invalid or unreadable |
+| `2` | Wrong command-line usage |
+| `71` | Gasket could not set up the sandbox, or could not save the record or receipt |
 
-## Architecture
+## How it works
 
-```
-            you
-             │  gasket run -- <agent>
-             ▼
-┌──────────────────────────── gasket (C11) ─────────────────────────────┐
-│ main.c      parse CLI                                                 │
-│ sandbox.c   scrub env (AWS_*, *TOKEN*, *API_KEY*, …)                  │
-│             write (deny default) Seatbelt profile bound to the cwd    │
-│ recorder.c  snapshot workspace (git-aware) ─┐                         │
-│             relay stdout/stderr or PTY ◄────┼──── output ──┐          │
-│             write .gasket/runs/<id>.jsonl   │              │          │
-│ receipt.c   sign payload (ECDSA P-256) ─────┴─► gasket_receipt.json   │
-└───────────────────────────────┬───────────────────────────┼───────────┘
-                                │ fork + exec               │
-                                ▼                           │
-           /usr/bin/sandbox-exec -f profile.sb -D PROJECT_DIR=… -- <agent>
-                                │                           │
-        ┌───────────────────────▼──────── macOS kernel (Seatbelt) ─────────┐
-        │ allow  read  /usr /bin /System /Library /opt/homebrew …          │
-        │ allow  r/w   PROJECT_DIR, /private/tmp, --allow-path dirs        │
-        │ deny   r/w   ~/.ssh  ~/.aws  ~/.gasket  **/.env, .env.*          │
-        │ deny   net   everything but localhost (unless --allow-net)       │
-        └──────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    A["gasket run -- agent"] --> B["Remove credential variables<br/>and snapshot the project"]
+    B --> C["Start the agent under sandbox-exec<br/>with a deny-by-default profile"]
+    C --> D{"macOS checks<br/>each access"}
+    D -->|Allowed| E["Project files, /private/tmp,<br/>--allow-path folders"]
+    D -->|Refused| F["~/.ssh, ~/.aws, .env files,<br/>writes elsewhere"]
+    C --> G["Run ends"]
+    G --> H[".gasket/runs/ID.jsonl<br/>local record"]
+    G --> I["gasket_receipt.json<br/>signed receipt"]
 ```
 
-`gasket verify` rebuilds the receipt from its parts, checks the payload hash and the
-ECDSA P-256 signature with Security.framework, and needs no network.
+| Default policy | |
+|---|---|
+| Read and write | Your project folder and `/private/tmp` |
+| Read only | System folders, `/Library`, `/opt/homebrew` and a few system network settings |
+| Blocked | `~/.ssh`, `~/.aws`, `~/.gasket`, `.env` and `.env.*` files, the Keychain, and file contents anywhere else |
+| Network | `localhost` only |
+| Environment | Variables that look like credentials are removed, such as `AWS_*`, `*TOKEN*` and `*API_KEY*` |
 
-## Limits
+### What gets saved
 
-- The agent can still change or delete files inside your project. Commit first.
-- Only `.env` and `.env.*` are blocked by name. Other secrets in the project, such as
-  `.pem` files or `.envrc`, are readable. So are secrets committed to Git history.
-- **Stop background agent daemons or use `--standalone` because Gasket isolates child
-  processes, not pre-existing host services.** The agent can reach
-  services already running on `localhost`. What they do is not contained or recorded, and
-  the receipt still verifies.
-- `/private/tmp` (also `/tmp`) is writable. Do not keep your project there: the agent
-  could then write outside it.
-- `--allow-net` opens all outbound network, not only your model provider.
-- `--allow-path` gives the agent everything in that folder, including its own login file.
-- File names and sizes outside the project are visible, even where contents are blocked.
-- Blocked attempts are counted from "Operation not permitted" in the output, so an agent
-  that hides the error is still blocked but not counted.
-- A receipt proves it was not altered after signing. It does not prove who signed it, and
-  it records the command you ran, not each command the agent ran.
-- Gasket relies on Apple's `sandbox-exec`, which Apple marks as deprecated.
+| File | Contents |
+|---|---|
+| `.gasket/runs/<run_id>.jsonl` | Command, options, times, exit code, the start of the output, changed files and detected blocked attempts |
+| `gasket_receipt.json` | Command, options, exit code, hashes of the sandbox policy and file changes, number of detected blocked attempts, and the signature |
+| `~/.gasket/keys/` | Your signing key, created on the first run. The sandboxed agent cannot read it. |
+
+Both the record and the receipt include the full command line, so do not put secrets in it. Read
+a receipt before you share it. You may want to add `.gasket/` to your `.gitignore`.
+
+## Known limitations
+
+Gasket reduces what an agent can reach. It is not a guarantee against every attack.
+
+- **Background services are not contained.** The agent can reach services already running on
+  `localhost`. What they do is neither sandboxed nor recorded. See
+  [issue 2](https://github.com/Zarqnix/gasket/issues/2).
+- **Your project is not protected from the agent.** It can change or delete files there. Commit
+  your work first.
+- **Only `.env` and `.env.*` are blocked by name.** Other secrets in your project, such as `.pem`
+  files, `.envrc` or anything in Git history, are readable.
+- **Keep projects out of `/tmp`.** That area is writable, so an agent working there could write
+  outside its project.
+- **`--allow-net` opens all outbound traffic,** not only your model provider.
+- **`--allow-path` shares the whole folder,** including the agent's own login file if it is there.
+- **File names and sizes are visible** outside the project, even where contents are blocked.
+- **The blocked-attempt count is approximate.** Gasket counts "Operation not permitted" in the
+  output. It can miss hidden errors and count an error again when the agent repeats it.
+- **A receipt shows it was not altered after signing.** It does not prove who signed it, and it
+  records the command you ran, not each command the agent ran.
+- **Gasket relies on `sandbox-exec`,** which Apple marks as deprecated.
 
 ## Development
 
 ```sh
-make && ./tests/selfcheck.sh          # mandatory self-check (all must PASS)
-./tests/torture.sh --agents           # torture tests, incl. real agents
-make release                          # universal binary + tarball + sha256
+make                              # build
+./tests/selfcheck.sh --release    # self-check: every check must pass
+./tests/torture.sh                # containment and tampering tests, with fake secrets
+make release                      # universal binary, archive and checksum
 ```
 
-Product plan: [`SPEC.md`](SPEC.md). Agent operating rules: [`AGENTS.md`](AGENTS.md).
+Every push and pull request is built with warnings as errors and tested on macOS, including with
+AddressSanitizer and UndefinedBehaviorSanitizer. [`SPEC.md`](SPEC.md) describes the design, and
+[`AGENTS.md`](AGENTS.md) has the rules for contributors and coding agents.
 
----
+## Feedback
 
-Gasket is a product of **Zarqnix Private Limited**. Licensed under the
-[Apache License 2.0](LICENSE). https://github.com/Zarqnix/gasket
+Gasket is new, and reports from real projects help most. Please
+[open an issue](https://github.com/Zarqnix/gasket/issues/new) with your macOS version, your agent
+and its version, and the command you ran. Remove any secrets first.
+
+## License
+
+[Apache License 2.0](LICENSE). Built by [Zarqnix](https://zarqnix.com).

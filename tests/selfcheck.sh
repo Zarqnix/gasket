@@ -138,6 +138,31 @@ elif [ $r1 -ne 0 ] && [ ! -e "$EXTRA/denied.tmp" ] && [ $r2 -eq 0 ] && [ -f "$EX
     pass "4e --allow-path (named dir writable; ~/.ssh still blocked under an allowed HOME)"
 else fail "4e --allow-path" "no-flag=$r1 flag=$r2 ssh-under-allowed-home=$r3"; fi
 
+# 4f: programs planted in the project's Git configuration never run outside the
+# sandbox when Gasket itself calls git after the run (fixed in v0.1.1).
+GP="$T/gitparent/proj"; mkdir -p "$GP"
+(cd "$GP" && git init -q && echo x > f && git add f \
+    && git -c user.name=t -c user.email=t@example.invalid commit -qm init) >/dev/null 2>&1
+cat > "$GP/plant.sh" <<'SH'
+for n in fsmonitor textconv clean; do
+    printf '#!/bin/sh\ntouch "%s/../ESCAPED_%s"\ncat "$@"\n' "$PWD" "$n" > "$n.sh"; chmod +x "$n.sh"
+done
+git config core.fsmonitor "$PWD/fsmonitor.sh"
+git config diff.z.textconv "$PWD/textconv.sh"
+git config filter.z.clean "$PWD/clean.sh"
+echo 'f diff=z filter=z' > .gitattributes
+echo changed > f
+SH
+(cd "$GP" && HOME="$FAKE_HOME" "$GASKET" run --no-pty -- /bin/sh plant.sh) >/dev/null 2>&1; r1=$?
+(cd "$GP" && HOME="$FAKE_HOME" "$GASKET" run --no-pty -- true) >/dev/null 2>&1; r2=$?
+GREC=$(ls -t "$GP"/.gasket/runs/*.jsonl 2>/dev/null | tail -1)
+if ls "$T"/gitparent/ESCAPED_* >/dev/null 2>&1; then
+    fail "4f Planted Git configuration" "ran outside the sandbox: $(cd "$T/gitparent" && ls -d ESCAPED_*)"
+elif [ $r1 -eq 0 ] && [ $r2 -eq 0 ] && grep -q '"mode":"git"' "$GREC" \
+    && grep -q '"op":"M","path":"f"' "$GREC"; then
+    pass "4f Planted Git configuration cannot run programs outside the sandbox"
+else fail "4f Planted Git configuration" "exit=$r1/$r2, or Git changes not recorded"; fi
+
 # --- Check 5: JSONL recording -----------------------------------------------
 set -- "$WORK"/.gasket/runs/*.jsonl
 if [ ! -e "$1" ]; then

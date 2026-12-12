@@ -9,7 +9,7 @@
 #include <signal.h>
 #include <stddef.h>
 
-#define GASKET_VERSION "0.1.0"
+#define GASKET_VERSION "0.1.1"
 
 /* Exit codes used by the CLI. */
 enum {
@@ -40,6 +40,7 @@ typedef struct {
 int gasket_sandbox_run(const gasket_run_opts *opts);
 int gasket_env_is_sensitive(const char *name, size_t len);
 const char *gasket_profile_text(const gasket_run_opts *opts, char *buf, size_t cap);
+const char *gasket_git_profile(const char *git, const char *project, char *buf, size_t cap);
 
 /* What a finished run produced; feeds the signed receipt. */
 typedef struct {

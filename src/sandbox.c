@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -290,6 +291,59 @@ const char *gasket_profile_text(const gasket_run_opts *opts, char *buf, size_t c
     }
     if (append(buf, cap, &len, PROFILE_TAIL))
         return NULL;
+    return buf;
+}
+
+/*
+ * Read-only profile for Gasket's own `git` calls. The agent can edit the
+ * project's Git configuration, and Git can be configured to run programs
+ * (core.fsmonitor, filters, textconv). So git gets no fork, no exec except
+ * itself, no writes and no network.
+ */
+const char *gasket_git_profile(const char *git, const char *project, char *buf, size_t cap)
+{
+    size_t len = 0;
+    buf[0] = '\0';
+    if (append(buf, cap, &len,
+               "(version 1)\n(deny default)\n"
+               "(allow sysctl-read)\n"
+               "(allow file-read-metadata)\n"
+               "(allow file-read-data (literal \"/\"))\n"
+               "(allow file-read* file-write-data (literal \"/dev/null\"))\n"
+               "(allow file-read* (subpath \"/usr\") (subpath \"/System\") (subpath \"/Library\")\n"
+               "  (subpath \"/opt/homebrew\") (subpath \"/private/var/db\")\n"
+               "  (subpath \"/Applications/Xcode.app\"))\n"
+               "(allow process-exec (literal ") ||
+        sbpl_str(buf, cap, &len, git) ||
+        append(buf, cap, &len, "))\n(allow file-read* (subpath ") ||
+        sbpl_str(buf, cap, &len, project) || append(buf, cap, &len, "))\n"))
+        return NULL;
+
+    /* The project may be a subfolder of a repository: also allow reading that
+     * repository's .git folder and the ignore/attribute files on the way up. */
+    char dir[PATH_MAX], path[PATH_MAX];
+    if (snprintf(dir, sizeof(dir), "%s", project) >= (int)sizeof(dir))
+        return NULL;
+    static const char *const names[] = { ".git", ".gitignore", ".gitattributes" };
+    size_t rules = len;
+    for (;;) {
+        for (size_t i = 0; i < 3; i++) {
+            if (snprintf(path, sizeof(path), "%s/%s", dir, names[i]) >= (int)sizeof(path))
+                return NULL;
+            if (append(buf, cap, &len, "(allow file-read* (subpath ") ||
+                sbpl_str(buf, cap, &len, path) || append(buf, cap, &len, "))\n"))
+                return NULL;
+        }
+        struct stat st;
+        if (snprintf(path, sizeof(path), "%s/.git", dir) < (int)sizeof(path) &&
+            lstat(path, &st) == 0)
+            return buf;
+        char *slash = strrchr(dir, '/');
+        if (!slash || slash == dir)
+            break;
+        *slash = '\0';
+    }
+    buf[rules] = '\0'; /* no repository above the project: no extra access */
     return buf;
 }
 

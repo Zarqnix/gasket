@@ -192,16 +192,57 @@ static int write_all(int fd, const void *data, size_t n)
     return 0;
 }
 
-/* Run a helper command (outside the sandbox) and capture its stdout. */
-static int capture_cmd(char *const argv[], buf_t *out, int *exit_code)
+/* Trusted git locations. PATH is not used: it may lead into the project. */
+static int find_git(char out[PATH_MAX])
 {
-    int p[2];
-    if (pipe(p) < 0)
+    static const char *const paths[] = {
+        "/Library/Developer/CommandLineTools/usr/bin/git",
+        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+        "/opt/homebrew/bin/git", "/usr/local/bin/git", NULL
+    };
+    for (size_t i = 0; paths[i]; i++)
+        if (realpath(paths[i], out) && access(out, X_OK) == 0)
+            return 0;
+    return -1;
+}
+
+/*
+ * Run git under its own read-only sandbox and capture its stdout. args is the
+ * NULL-terminated subcommand. The project's Git configuration is untrusted, so
+ * see gasket_git_profile(); the flags below only avoid pointless failures.
+ */
+static int capture_git(const char *project, const char *const args[], buf_t *out, int *exit_code)
+{
+    char git[PATH_MAX];
+    *exit_code = -1;
+    if (find_git(git) != 0)
         return -1;
+    size_t cap = 64 * (size_t)PATH_MAX;
+    char *profile = malloc(cap);
+    if (!profile || !gasket_git_profile(git, project, profile, cap)) {
+        free(profile);
+        return -1;
+    }
+    const char *argv[32] = { "/usr/bin/sandbox-exec", "-p", profile, "--", git, "-C", project,
+                             "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null" };
+    size_t n = 11;
+    for (size_t i = 0; args[i] && n < 31; i++)
+        argv[n++] = args[i];
+    argv[n] = NULL;
+    const char *env[] = { "PATH=/usr/bin:/bin", "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null",
+                          "GIT_CONFIG_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0",
+                          "GIT_TERMINAL_PROMPT=0", NULL };
+
+    int p[2];
+    if (pipe(p) < 0) {
+        free(profile);
+        return -1;
+    }
     pid_t pid = fork();
     if (pid < 0) {
         close(p[0]);
         close(p[1]);
+        free(profile);
         return -1;
     }
     if (pid == 0) {
@@ -213,9 +254,10 @@ static int capture_cmd(char *const argv[], buf_t *out, int *exit_code)
         dup2(p[1], STDOUT_FILENO);
         close(p[0]);
         close(p[1]);
-        execvp(argv[0], argv);
+        execve(argv[0], (char *const *)argv, (char *const *)env);
         _exit(127);
     }
+    free(profile);
     close(p[1]);
     char chunk[16384];
     ssize_t r;
@@ -331,10 +373,10 @@ static int cmp_entry(const void *a, const void *b)
 
 static int is_git_repo(const char *project)
 {
-    char *argv[] = { "git", "-C", (char *)project, "rev-parse", "--is-inside-work-tree", NULL };
+    const char *args[] = { "rev-parse", "--is-inside-work-tree", NULL };
     buf_t out = {0};
     int code = -1;
-    int rc = capture_cmd(argv, &out, &code);
+    int rc = capture_git(project, args, &out, &code);
     int yes = rc == 0 && code == 0 && out.p && strncmp(out.p, "true", 4) == 0;
     buf_free(&out);
     return yes;
@@ -345,11 +387,10 @@ static int snapshot_take(snapshot_t *s, const char *project, int git_mode)
     memset(s, 0, sizeof(*s));
     if (git_mode) {
         /* Tracked + untracked (not ignored) files, NUL-separated. */
-        char *ls[] = { "git", "-C", (char *)project, "ls-files", "-z", "--cached", "--others",
-                       "--exclude-standard", NULL };
+        const char *ls[] = { "ls-files", "-z", "--cached", "--others", "--exclude-standard", NULL };
         buf_t out = {0};
         int code = -1;
-        if (capture_cmd(ls, &out, &code) != 0 || code != 0) {
+        if (capture_git(project, ls, &out, &code) != 0 || code != 0) {
             buf_free(&out);
             return -1;
         }
@@ -364,10 +405,10 @@ static int snapshot_take(snapshot_t *s, const char *project, int git_mode)
         }
         buf_free(&out);
 
-        char *diff[] = { "git", "-C", (char *)project, "diff", "HEAD", "--binary", "--no-color",
-                         "--no-ext-diff", NULL };
+        const char *diff[] = { "diff", "HEAD", "--binary", "--no-color", "--no-ext-diff",
+                               "--no-textconv", "--ignore-submodules=all", NULL };
         buf_t d = {0};
-        if (capture_cmd(diff, &d, &code) != 0) {
+        if (capture_git(project, diff, &d, &code) != 0) {
             buf_free(&d);
             return -1;
         }

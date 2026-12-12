@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gasket torture tests (Days 12–13) — Copyright 2026 Zarqnix Private Limited
+# Gasket torture tests. Copyright 2026 Zarqnix Private Limited
 # SPDX-License-Identifier: Apache-2.0
 #
 # Usage:

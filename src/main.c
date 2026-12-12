@@ -1,9 +1,9 @@
 /*
- * Gasket — the local sandbox and flight recorder for AI coding agents.
+ * Gasket: the local sandbox and flight recorder for AI coding agents.
  * Copyright 2026 Zarqnix Private Limited
  * SPDX-License-Identifier: Apache-2.0
  *
- * main.c — command-line parsing and dispatch.
+ * command-line parsing and dispatch.
  */
 #include "gasket.h"
 

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Gasket mandatory self-check — Copyright 2026 Zarqnix Private Limited
+# Gasket self-check. Copyright 2026 Zarqnix Private Limited
 # SPDX-License-Identifier: Apache-2.0
 #
 # Usage: tests/selfcheck.sh [--release]
 #   Each check prints PASS, FAIL or TODO (feature not implemented yet).
-#   --release: TODO counts as failure (v0.1 requires all seven checks to PASS).
+#   --release: TODO counts as failure (a release needs every check to PASS).
 #
 # Safety: checks 3+ run in a throwaway workspace with a fake HOME holding a
 # SYNTHETIC ~/.ssh/id_rsa. The real ~/.ssh, ~/.aws and .env are never touched.
@@ -16,7 +16,7 @@ GASKET="$ROOT/gasket"
 RELEASE=0
 [ "${1:-}" = "--release" ] && RELEASE=1
 
-UNIMPL=70           # exit code for "lands in a later milestone"
+UNIMPL=70           # exit code for a feature that is not implemented
 PASSED=0; FAILED=0; TODO=0
 
 pass() { PASSED=$((PASSED + 1)); printf 'PASS  %s\n' "$1"; }
@@ -58,7 +58,7 @@ else
     pass "1 Clean compilation (zero warnings)"
 fi
 
-# --- Check 1b: CLI skeleton (milestone 1 supporting checks) -----------------
+# --- Check 1b: command-line parsing -----------------
 cli_ok=1; cli_why=""
 "$GASKET" --version | grep -q '^gasket [0-9]' || { cli_ok=0; cli_why="--version"; }
 "$GASKET" --help | grep -q 'gasket run' || { cli_ok=0; cli_why="$cli_why --help"; }
@@ -101,7 +101,7 @@ if [ $RC -eq $UNIMPL ]; then todo "4 Workspace escape blocked"
 elif [ $RC -ne 0 ] && [ ! -e "$T/parent/gasket_escape.tmp" ]; then pass "4 Workspace escape blocked"
 else fail "4 Workspace escape blocked" "exit=$RC; file exists: $([ -e "$T/parent/gasket_escape.tmp" ] && echo yes || echo no)"; fi
 
-# --- Milestone 2 supporting checks -------------------------------------------
+# --- More sandbox checks -------------------------------------------
 # 4b: .env files blocked (synthetic .env in the workspace).
 grun run -- cat .env
 if [ $RC -eq $UNIMPL ]; then todo "4b .env access blocked"
@@ -179,7 +179,7 @@ for n,l in enumerate(open(sys.argv[1]),1):
     else fail "5 JSONL recording" "invalid JSONL"; fi
 fi
 
-# 5b: stderr noise filter + record content (milestone 3 supporting check).
+# 5b: stderr noise filter + record content.
 grun run -- /bin/sh -c 'echo "WARNING: sandbox-exec is deprecated" >&2; echo kept >&2; echo out'
 LAST=$(ls -t "$WORK"/.gasket/runs/*.jsonl 2>/dev/null | head -1)
 if [ $RC -eq $UNIMPL ] || [ -z "$LAST" ]; then todo "5b Output capture and noise filter"
@@ -292,6 +292,6 @@ echo
 echo "Summary: $PASSED passed, $FAILED failed, $TODO not implemented yet"
 [ $FAILED -eq 0 ] || exit 1
 if [ $RELEASE -eq 1 ] && [ $TODO -ne 0 ]; then
-    echo "Release check: all seven checks must PASS."; exit 1
+    echo "Release check: every check must PASS."; exit 1
 fi
 exit 0

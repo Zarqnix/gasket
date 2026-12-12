@@ -1,9 +1,9 @@
 /*
- * Gasket — the local sandbox and flight recorder for AI coding agents.
+ * Gasket: the local sandbox and flight recorder for AI coding agents.
  * Copyright 2026 Zarqnix Private Limited
  * SPDX-License-Identifier: Apache-2.0
  *
- * receipt.c — signed execution receipts.
+ * signed execution receipts.
  *   - Local ECDSA P-256 identity in ~/.gasket/keys/ (created on first run).
  *   - gasket_receipt.json: a compact JSON payload (policy hash, command,
  *     exit code, workspace diff hash, violation count), its SHA-256 and an

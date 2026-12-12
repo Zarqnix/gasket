@@ -1,5 +1,5 @@
 /*
- * Gasket — the local sandbox and flight recorder for AI coding agents.
+ * Gasket: the local sandbox and flight recorder for AI coding agents.
  * Copyright 2026 Zarqnix Private Limited
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -16,7 +16,7 @@ enum {
     GASKET_EXIT_OK = 0,
     GASKET_EXIT_INVALID = 1,        /* verify: tampered or invalid receipt */
     GASKET_EXIT_USAGE = 2,          /* bad command-line usage */
-    GASKET_EXIT_UNIMPLEMENTED = 70, /* feature lands in a later milestone */
+    GASKET_EXIT_UNIMPLEMENTED = 70, /* reserved */
     GASKET_EXIT_SANDBOX = 71        /* sandbox could not be set up */
 };
 
@@ -36,7 +36,7 @@ typedef struct {
     int argc;
 } gasket_run_opts;
 
-/* sandbox.c — OS-level containment (milestone 2). */
+/* sandbox.c: OS-level containment. */
 int gasket_sandbox_run(const gasket_run_opts *opts);
 int gasket_env_is_sensitive(const char *name, size_t len);
 const char *gasket_profile_text(const gasket_run_opts *opts, char *buf, size_t cap);
@@ -55,7 +55,7 @@ typedef struct {
     size_t violation_count;
 } gasket_run_result;
 
-/* recorder.c — local flight recorder (milestone 3). */
+/* recorder.c: local flight recorder. */
 typedef struct gasket_recorder gasket_recorder;
 gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *project,
                                        size_t env_stripped, const char *policy_text);
@@ -67,7 +67,7 @@ extern volatile sig_atomic_t gasket_winch_pending;
 void gasket_sha256_hex(const void *data, size_t len, char out[65]);
 void gasket_options_sha256(const gasket_run_opts *opts, int pty, char out[65]);
 
-/* receipt.c — signed receipts and offline verification (milestone 4). */
+/* receipt.c: signed receipts and offline verification. */
 int gasket_receipt_verify(const char *path);
 int gasket_receipt_write(const char *project, const gasket_run_opts *opts,
                          const gasket_run_result *res);

@@ -1,9 +1,9 @@
 /*
- * Gasket — the local sandbox and flight recorder for AI coding agents.
+ * Gasket: the local sandbox and flight recorder for AI coding agents.
  * Copyright 2026 Zarqnix Private Limited
  * SPDX-License-Identifier: Apache-2.0
  *
- * recorder.c — local flight recorder:
+ * local flight recorder:
  *   - pipes the child's stdout/stderr through Gasket (filtering Apple's
  *     "sandbox-exec is deprecated" noise from stderr);
  *   - snapshots the workspace before and after the run (Git-aware; plain
@@ -583,7 +583,6 @@ static int contains_ci(const char *hay, size_t n, const char *needle)
     return 0;
 }
 
-/* Process one complete stderr line (including '\n' if present). */
 static void rec_violation(gasket_recorder *r, const char *line, size_t n, const char *source)
 {
     if (!(contains_ci(line, n, "Operation not permitted") || contains_ci(line, n, "deny(")))

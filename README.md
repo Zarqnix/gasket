@@ -232,8 +232,8 @@ make release                      # universal binary, archive and checksum
 ```
 
 Every push and pull request is built with warnings as errors and tested on macOS, including with
-AddressSanitizer and UndefinedBehaviorSanitizer. [`SPEC.md`](SPEC.md) describes the design, and
-[`AGENTS.md`](AGENTS.md) has the rules for contributors and coding agents.
+AddressSanitizer and UndefinedBehaviorSanitizer. See the
+[design notes](docs/DESIGN.md) and the [contributing guide](CONTRIBUTING.md).
 
 ## Feedback
 

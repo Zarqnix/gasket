@@ -1,9 +1,9 @@
 /*
- * Gasket — the local sandbox and flight recorder for AI coding agents.
+ * Gasket: the local sandbox and flight recorder for AI coding agents.
  * Copyright 2026 Zarqnix Private Limited
  * SPDX-License-Identifier: Apache-2.0
  *
- * sandbox.c — OS-level containment:
+ * OS-level containment:
  *   1. scrub sensitive inherited environment variables (--allow-env opts back in);
  *   2. write a temporary (deny default) Seatbelt profile bound to the cwd;
  *   3. run the command under /usr/bin/sandbox-exec and return its exit status.

@@ -20,8 +20,8 @@ The full product plan is in [`SPEC.md`](SPEC.md). Read both before changing anyt
 
 - Product: **Gasket** v0.1, a product of **Zarqnix Private Limited**.
 - Canonical repository: `Zarqnix/gasket` — https://github.com/Zarqnix/gasket
-- Never create or push Gasket source to the personal GitHub account `isagarpinninti`
-  or any other personal repository.
+- Never create or push Gasket source to a personal GitHub account
+  or any personal repository.
 - License: Apache License 2.0 (`LICENSE`).
 
 ## 3. Engineering rules

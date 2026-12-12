@@ -63,4 +63,4 @@ case ":$PATH:" in
     *":$DEST:"*) ;;
     *) say "add $DEST to your PATH, e.g.: echo 'export PATH=\"$DEST:\$PATH\"' >> ~/.zshrc" ;;
 esac
-say "quickstart: cd your-project && gasket run -- <agent>"
+say "next steps: https://github.com/$REPO#quickstart"

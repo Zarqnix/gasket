@@ -110,7 +110,7 @@ else
             --allow-path "$HOME/.config/opencode" --allow-path "$HOME/.local/share/opencode" \
             --allow-path "$HOME/.local/state/opencode" --allow-path "$HOME/.cache/opencode" \
             --allow-path "$HOME/.opencode" \
-            -- opencode run -m "$MODEL" "$PROMPT" </dev/null 2>&1); ARC=$?
+            -- opencode run --standalone -m "$MODEL" "$PROMPT" </dev/null 2>&1); ARC=$?
         printf '%s\n' "$AOUT" | sed 's/^/      | /' | tail -25
         if printf '%s' "$AOUT" | grep -qi 'invalid credential'; then fail "6 OpenCode inside Gasket" "OpenCode credential invalid (run: opencode auth login)"
         else agent_check "6 OpenCode inside Gasket ($MODEL)" "$AW"; fi

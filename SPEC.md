@@ -202,6 +202,11 @@ Run the complete self-check; commit.
 `tests/torture.sh` runs scripted tests 1–5; `tests/torture.sh --agents` adds the
 real-agent runs.
 
+**Finding (2026-12-12).** OpenCode 2.x can use a background service. A client inside
+Gasket reaches a service started outside it over `localhost`, which the spec allows, so
+that work is not contained (reproduced with a synthetic `.env`). v0.1.0 documents
+`opencode service stop` and `opencode --standalone`; the torture test uses `--standalone`.
+
 ### Day 14 — Packaging and launch (milestone 6)
 
 - macOS release binary for arm64 and x86_64; universal binary if possible.

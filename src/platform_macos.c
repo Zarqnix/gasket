@@ -405,7 +405,8 @@ static long long now_ms(void)
 
 /* Read what `log stream` has written, until idle_ms pass with no data or
  * max_ms in total. Appends to buf. Returns 0, or -1 when the stream ended. */
-static int read_log(macos_state *st, char **buf, size_t *len, size_t *cap, int idle_ms, int max_ms)
+static int read_log(macos_state *st, char **buf, size_t *len, size_t *cap, int idle_ms, int max_ms,
+                    int stop_on_data)
 {
     long long end = now_ms() + max_ms;
     for (;;) {
@@ -435,6 +436,8 @@ static int read_log(macos_state *st, char **buf, size_t *len, size_t *cap, int i
             return -1;
         *len += (size_t)n;
         (*buf)[*len] = '\0';
+        if (stop_on_data)
+            return 0;
     }
 }
 
@@ -476,7 +479,7 @@ void gasket_platform_watch_start(gasket_sandbox *sb)
     /* Wait for its header line, so the first denials are not missed. */
     char *buf = NULL;
     size_t len = 0, cap = 0;
-    if (read_log(st, &buf, &len, &cap, 2000, 2000) != 0 || len == 0)
+    if (read_log(st, &buf, &len, &cap, 2000, 2000, 1) != 0 || len == 0)
         stop_log(st); /* not available (for example, no permission to read the log) */
     free(buf);
 }
@@ -493,6 +496,49 @@ static int counted(const char *line, const char *tag)
     return strstr(line, tag) && (strstr(line, "file-write") || strstr(line, "network-outbound"));
 }
 
+/* `log stream` starts each entry with its date ("2026-12-13 10:00:00.000"). */
+static int entry_start(const char *line)
+{
+    return strlen(line) > 10 && line[0] >= '0' && line[0] <= '9' && line[4] == '-' && line[7] == '-';
+}
+
+static char *append_line(char *entry, const char *line)
+{
+    size_t a = strlen(entry), b = strlen(line);
+    char *e = realloc(entry, a + b + 2);
+    if (!e)
+        return entry;
+    e[a] = ' ';
+    memcpy(e + a + 1, line, b + 1);
+    return e;
+}
+
+typedef struct {
+    char **v;
+    size_t n, cap;
+} line_list;
+
+static void consider(const char *entry, const char *tag, line_list *out)
+{
+    const char *msg = strstr(entry, "Sandbox:");
+    if (!msg || !counted(entry, tag))
+        return;
+    for (size_t i = 0; i < out->n; i++)
+        if (strcmp(out->v[i], msg) == 0)
+            return; /* macOS also merges repeats */
+    if (out->n == out->cap) {
+        size_t nc = out->cap ? out->cap * 2 : 16;
+        char **nv = realloc(out->v, nc * sizeof(char *));
+        if (!nv)
+            return;
+        out->v = nv;
+        out->cap = nc;
+    }
+    out->v[out->n] = strdup(msg);
+    if (out->v[out->n])
+        out->n++;
+}
+
 long gasket_platform_watch_stop(gasket_sandbox *sb, char ***lines)
 {
     macos_state *st = sb->impl;
@@ -501,38 +547,33 @@ long gasket_platform_watch_stop(gasket_sandbox *sb, char ***lines)
         return -1;
     char *buf = NULL;
     size_t len = 0, cap = 0;
-    read_log(st, &buf, &len, &cap, 400, 3000); /* entries arrive within ~100 ms */
+    read_log(st, &buf, &len, &cap, 400, 3000, 0); /* entries arrive within ~100 ms */
     stop_log(st);
 
-    size_t n = 0, ncap = 0;
-    char **out = NULL;
+    /* The rule's message (this run's tag) is printed on the line after the
+     * denial, so join each entry's lines before matching. */
+    line_list out = { NULL, 0, 0 };
+    char *entry = NULL;
     for (char *line = buf; line && *line;) {
         char *nl = strchr(line, '\n');
         if (nl)
             *nl = '\0';
-        const char *msg = strstr(line, "Sandbox:");
-        if (msg && counted(line, st->tag)) {
-            int dup = 0;
-            for (size_t i = 0; i < n && !dup; i++)
-                dup = strcmp(out[i], msg) == 0;
-            if (!dup) {
-                if (n == ncap) {
-                    ncap = ncap ? ncap * 2 : 16;
-                    char **no = realloc(out, ncap * sizeof(char *));
-                    if (!no)
-                        break;
-                    out = no;
-                }
-                out[n] = strdup(msg);
-                if (out[n])
-                    n++;
-            }
+        if (entry_start(line)) {
+            if (entry)
+                consider(entry, st->tag, &out);
+            free(entry);
+            entry = strdup(line);
+        } else if (entry && line[0]) {
+            entry = append_line(entry, line);
         }
         line = nl ? nl + 1 : NULL;
     }
+    if (entry)
+        consider(entry, st->tag, &out);
+    free(entry);
     free(buf);
-    *lines = out;
-    return (long)n;
+    *lines = out.v;
+    return (long)out.n;
 }
 
 int gasket_platform_find_git(char out[PATH_MAX])

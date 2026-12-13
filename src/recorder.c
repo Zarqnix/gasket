@@ -927,16 +927,14 @@ int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_resu
     e |= stream_json(&j, &r->out);
     e |= buf_str(&j, ",\"stderr\":");
     e |= stream_json(&j, &r->err);
-    /* The OS log sees refusals the command never prints; the output sees
-     * refusals the log filter leaves out. Report the larger count. */
-    size_t violations = r->violations;
-    if (r->os_violations > 0 && (size_t)r->os_violations > violations)
-        violations = (size_t)r->os_violations;
+    /* The OS log sees refusals the command never prints, and does not count
+     * an agent repeating an error in its own words. Use it when available. */
+    size_t violations = r->os_violations >= 0 ? (size_t)r->os_violations : r->violations;
     e |= buf_fmt(&j, ",\"stderr_filtered_lines\":%zu,\"violation_count\":%zu,"
                      "\"violation_sources\":\"%s\","
                      "\"workspace\":{\"mode\":\"%s\",\"pre_manifest_sha256\":\"%s\","
                      "\"post_manifest_sha256\":\"%s\"",
-                 r->filtered, violations, r->os_violations >= 0 ? "os+output" : "output",
+                 r->filtered, violations, r->os_violations >= 0 ? "os" : "output",
                  r->git_mode ? "git" : "snapshot",
                  r->pre.manifest_hash, rc == 0 ? post.manifest_hash : "");
     if (r->git_mode)

@@ -96,9 +96,9 @@ SHA-256 hashes. In a Git repository, the list covers tracked files and untracked
 ignored. Elsewhere, it covers every file. `diff_sha256` is the hash of the list of added, modified
 and deleted files.
 
-Gasket also looks for refusal messages ("Operation not permitted", "Permission denied",
-"Read-only file system") in the output, and reports the larger of that count and the system log's.
-The count is approximate.
+When the system log is not available, and on Linux, Gasket counts refusal messages ("Operation not
+permitted", "Permission denied", "Read-only file system") in the output instead. The record's
+`violation_sources` says which was used. The count is approximate.
 
 When Gasket is started from a terminal, it gives the command a pseudo-terminal, so interactive
 agents work normally. Otherwise it uses pipes.

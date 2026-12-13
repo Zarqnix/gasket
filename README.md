@@ -169,7 +169,7 @@ uses Landlock with user, mount, PID and network namespaces.
 | Agent | Status in v0.1.0 |
 |---|---|
 | OpenCode 2.5.1 | **Works** on macOS with `--standalone`, for single prompts and the interactive screen |
-| Codex CLI 0.177.4 | Starts on macOS. Needs `SSL_CERT_FILE` and Codex's own sandbox turned off (see below). A live prompt is not yet tested with this build |
+| Codex CLI 0.177.4 | **Works** on macOS for single prompts, with `SSL_CERT_FILE` and Codex's own sandbox turned off (see below) |
 | Claude Code 2.1.191 | Starts inside Gasket on macOS and Linux. A live prompt is untested |
 | Gemini CLI 0.73.0, Antigravity CLI 1.5.15 | Start inside Gasket on macOS. A live prompt is untested |
 | Cursor CLI | Not tested |
@@ -179,6 +179,7 @@ sandbox. Codex also needs the system certificate file:
 
 ```sh
 SSL_CERT_FILE=/private/etc/ssl/cert.pem gasket run --allow-net --allow-path ~/.codex \
+  --allow-read "$(npm root -g)/@openai/codex" \
   -- codex exec --dangerously-bypass-approvals-and-sandbox "your prompt"
 ```
 
@@ -261,10 +262,9 @@ Gasket reduces what an agent can reach. It is not a guarantee against every atta
 - **`--allow-path` shares the whole folder,** including the agent's own login file if it is there.
   Use `--allow-read` for folders the agent only needs to read.
 - **File names and sizes are visible** outside the project, even where contents are blocked.
-- **The blocked-attempt count is approximate.** On macOS, Gasket reads the system log for refused
-  secrets, writes and network connections, when your account may read it. It also counts refusal
-  messages in the output, which agents often keep to themselves. On Linux, only the output is
-  counted.
+- **The blocked-attempt count is approximate.** On macOS, Gasket counts refused secrets, writes
+  and network connections from the system log, when your account may read it. Otherwise, and on
+  Linux, it counts refusal messages in the output, which agents often keep to themselves.
 - **A receipt shows it was not altered after signing.** It does not prove who signed it, and it
   records the command you ran, not each command the agent ran.
 - **Gasket relies on `sandbox-exec` on macOS,** which Apple marks as deprecated.

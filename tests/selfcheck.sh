@@ -227,15 +227,23 @@ then pass "5b Output capture and noise filter (record fields verified)"
 else fail "5b Output capture and noise filter" "run record fields wrong: $LAST"; fi
 
 # 5c: a refused secret read is counted, in the record and in the receipt.
-grun run --no-pty -- cat .env
+# On macOS the refusal comes from the system log, so the error message is
+# thrown away here: agents often keep it to themselves too.
+if [ "$(uname -s)" = Darwin ]; then
+    grun run --no-pty -- /bin/sh -c 'cat .env 2>/dev/null'; WANT=os
+else
+    grun run --no-pty -- cat .env; WANT=output
+fi
 LAST=$(ls -t "$WORK"/.gasket/runs/*.jsonl 2>/dev/null | head -1)
-if [ -n "$LAST" ] && /usr/bin/python3 - "$LAST" "$WORK/gasket_receipt.json" <<'PY'
+if [ -n "$LAST" ] && /usr/bin/python3 - "$LAST" "$WORK/gasket_receipt.json" "$WANT" <<'PY'
 import json, sys
 recs = [json.loads(l) for l in open(sys.argv[1])]
 end = [r for r in recs if r["type"] == "run_end"][-1]
 payload = json.load(open(sys.argv[2]))["payload"]
-ok = end["violation_count"] >= 1 and payload["violation_count"] >= 1 \
-     and any(r["type"] == "violation" for r in recs)
+want = sys.argv[3]
+ok = end["violation_count"] == 1 and payload["violation_count"] == 1 \
+     and end["violation_sources"] == want \
+     and any(r["type"] == "violation" and r["source"] == ("os" if want == "os" else "stderr") for r in recs)
 sys.exit(0 if ok else 1)
 PY
 then pass "5c Refused secret read counted (record and receipt)"

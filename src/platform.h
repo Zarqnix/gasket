@@ -16,6 +16,7 @@
 #include "gasket.h"
 
 #include <limits.h>
+#include <stdint.h>
 
 typedef struct {
     const gasket_run_opts *opts;
@@ -54,5 +55,9 @@ int gasket_platform_find_git(char out[PATH_MAX]);
  * sandbox that cannot write, use the network or start other programs.
  * Never returns. */
 void gasket_platform_exec_git(const char *project, char *const argv[], char *const env[]);
+
+/* 32 random bits from the operating system (arc4random on macOS,
+ * getrandom on Linux: glibc before 2.36 has no arc4random). */
+uint32_t gasket_platform_random32(void);
 
 #endif /* GASKET_PLATFORM_H */

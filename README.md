@@ -160,7 +160,7 @@ gasket verify gasket_receipt.json
 |---|---|
 | macOS, Apple silicon | **Supported.** Tested on macOS 27.2.1 |
 | macOS, Intel | Included in the universal binary, but not yet run on an Intel Mac |
-| Linux x86_64 and arm64 | **Supported.** Tested on Ubuntu 24.04 and Linux 6.18 |
+| Linux x86_64 and arm64 | **Supported.** Self-check passes on Ubuntu 22.04 and 24.04 (x86_64 and arm64). Not yet tested with an agent on a Linux machine |
 | Windows | Through WSL2 with the Linux build. Not tested yet |
 
 The macOS binary targets macOS 13 and later and uses Apple's Seatbelt sandbox. The Linux binary

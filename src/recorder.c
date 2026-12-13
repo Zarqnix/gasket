@@ -662,7 +662,7 @@ gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *
     gmtime_r(&t, &tm);
     char stamp[32];
     strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &tm);
-    snprintf(r->run_id, sizeof(r->run_id), "%s-%08x", stamp, arc4random());
+    snprintf(r->run_id, sizeof(r->run_id), "%s-%08x", stamp, gasket_platform_random32());
 
     char dir[PATH_MAX];
     snprintf(dir, sizeof(dir), "%s/.gasket/runs", project);

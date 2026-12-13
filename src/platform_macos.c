@@ -797,3 +797,8 @@ void gasket_platform_exec_git(const char *project, char *const argv[], char *con
     execve(SANDBOX_EXEC, full, env);
     _exit(127);
 }
+
+uint32_t gasket_platform_random32(void)
+{
+    return arc4random();
+}

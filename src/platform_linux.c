@@ -40,6 +40,7 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -691,4 +692,18 @@ void gasket_platform_exec_git(const char *project, char *const argv[], char *con
         _exit(127);
     execve(argv[0], argv, env);
     _exit(127);
+}
+
+uint32_t gasket_platform_random32(void)
+{
+    uint32_t v;
+    ssize_t n;
+    do {
+        n = getrandom(&v, sizeof(v), 0);
+    } while (n < 0 && errno == EINTR);
+    if (n != (ssize_t)sizeof(v)) {
+        fprintf(stderr, "gasket: getrandom failed: %s\n", strerror(errno));
+        _exit(GASKET_EXIT_SANDBOX);
+    }
+    return v;
 }

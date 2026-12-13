@@ -63,15 +63,24 @@ jobs:
         run: tests/torture.sh
 
   linux:
-    name: Linux ${{ matrix.arch }}, -Werror and sanitizers, self-check, torture tests
+    name: Linux ${{ matrix.arch }} (${{ matrix.runner }}), -Werror and sanitizers, self-check, torture tests
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
             runner: ubuntu-24.04
+            apparmor: true
           - arch: arm64
             runner: ubuntu-24.04-arm
+            apparmor: true
+          # The release binaries are built on 22.04 (glibc 2.35), so test there too.
+          - arch: x86_64
+            runner: ubuntu-22.04
+            apparmor: false
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+            apparmor: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -87,6 +96,7 @@ jobs:
       - name: Build (-Werror)
         run: make clean && make CFLAGS="-std=c11 -Wall -Wextra -Werror -O2"
       - name: AppArmor profile lets /usr/local/bin/gasket create its sandbox
+        if: matrix.apparmor
         run: |
           sudo install -m 0755 gasket /usr/local/bin/gasket
           sudo install -m 0644 packaging/apparmor/gasket /etc/apparmor.d/gasket

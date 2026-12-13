@@ -147,7 +147,8 @@ framework, so it does not build or run on Linux or Windows.
 | Claude Code 2.1.191 | **Works** for single prompts, with a token from `claude setup-token` (see below). Interactive sessions are untested |
 | Codex CLI 0.177.4 | Stops at startup in v0.1.0. A fix is planned for the next release |
 | Gemini CLI 0.73.0 | Google no longer accepts personal accounts in Gemini CLI, so it is untested |
-| Cursor, Antigravity CLI | Not tested |
+| Antigravity CLI 1.5.30 | **Works** for single prompts with a Gemini API key (see below). Interactive sessions are untested |
+| Cursor | Not tested |
 
 Claude Code normally keeps its sign-in in the macOS Keychain, which Gasket blocks. Create a
 sign-in token once with `claude setup-token`, load it into `CLAUDE_CODE_OAUTH_TOKEN` in your shell
@@ -160,6 +161,18 @@ gasket run --no-pty --allow-net --allow-env CLAUDE_CODE_OAUTH_TOKEN --allow-path
 
 Claude, and anything it runs, can read the token during the run, so use this only in projects you
 trust. The token is not written to the run record or the receipt.
+
+Antigravity's Google sign-in is also kept in the Keychain, so use a Gemini API key instead. Load it
+into `GEMINI_API_KEY` in your shell the same way. On a free key, choose a Flash model, because the
+default Pro model has no free requests:
+
+```sh
+gasket run --no-pty --allow-net --allow-env GEMINI_API_KEY --allow-path ~/.gemini \
+  -- ~/.gemini/bin/agy --settings '{"modelProvider":"gemini"}' --model gemini-3.8-flash-low \
+  --dangerously-skip-permissions -p "your prompt"
+```
+
+Use `--dangerously-skip-permissions`, like Codex's bypass flag, only inside Gasket.
 
 ## Command reference
 

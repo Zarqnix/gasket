@@ -60,7 +60,7 @@ checks its SHA-256 and installs to `/usr/local/bin` if that is writable, otherwi
 `~/.local/bin`. It does not use sudo. Set `GASKET_INSTALL_DIR` to choose another folder.
 
 > [!NOTE]
-> Use the command above rather than downloading the archive in a browser. v0.1.0 is not signed
+> Use the command above rather than downloading the archive in a browser. v0.1.1 is not signed
 > or notarized by Apple, so macOS stops a browser-downloaded copy from running.
 
 <details>
@@ -131,7 +131,7 @@ gasket verify gasket_receipt.json
 
 ## Platform and agent support
 
-| Platform | Status in v0.1.0 |
+| Platform | Status in v0.1.1 |
 |---|---|
 | macOS, Apple silicon | **Supported.** Tested on macOS 27.2.1 |
 | macOS, Intel | Included in the universal binary, but not yet run on an Intel Mac |
@@ -141,11 +141,11 @@ gasket verify gasket_receipt.json
 The binary targets macOS 13 and later. Gasket depends on Apple's Seatbelt sandbox and Security
 framework, so it does not build or run on Linux or Windows.
 
-| Agent | Status in v0.1.0 |
+| Agent | Status in v0.1.1 |
 |---|---|
 | OpenCode 2.5.1 | **Works** with `--standalone`, for single prompts and the interactive screen |
 | Claude Code 2.1.191 | **Works** for single prompts, with a token from `claude setup-token` (see below). Interactive sessions are untested |
-| Codex CLI 0.177.4 | Stops at startup in v0.1.0. A fix is planned for the next release |
+| Codex CLI 0.177.4 | Stops at startup in v0.1.1. A fix is planned for the next release |
 | Gemini CLI 0.73.0 | Google no longer accepts personal accounts in Gemini CLI, so it is untested |
 | Antigravity CLI 1.5.30 | **Works** for single prompts with a Gemini API key (see below). Interactive sessions are untested |
 | Cursor | Not tested |

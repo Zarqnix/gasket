@@ -11,13 +11,13 @@
  *   - Offline verification: payload hash + signature, and the whole file must
  *     match the canonical layout byte for byte. Exit 0 valid, 1 otherwise.
  *
- * Crypto comes from the system Security.framework (no third-party code).
+ * Crypto comes from the platform (see crypto.h): no third-party code.
  */
 #define _DARWIN_C_SOURCE 1
 #include "gasket.h"
 
-#include <CoreFoundation/CoreFoundation.h>
-#include <Security/Security.h>
+#include "crypto.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -31,8 +31,8 @@
 
 #define ALG_NAME "ECDSA-P256-SHA256"
 #define RECEIPT_FORMAT 1
-#define PUB_LEN 65   /* X9.63 uncompressed point */
-#define PRIV_LEN 97  /* X9.63 point || scalar */
+#define PUB_LEN GASKET_EC_PUB_LEN   /* X9.63 uncompressed point */
+#define PRIV_LEN GASKET_EC_PRIV_LEN /* X9.63 point || scalar */
 
 /* ------------------------------------------------------------------------ */
 /* Helpers                                                                   */
@@ -165,40 +165,19 @@ static int write_file_excl(const char *path, const void *data, size_t len, mode_
     return close(fd);
 }
 
-static CFDictionaryRef ec_attrs(CFStringRef key_class)
-{
-    int bits = 256;
-    CFNumberRef nbits = CFNumberCreate(NULL, kCFNumberIntType, &bits);
-    const void *keys[] = { kSecAttrKeyType, kSecAttrKeySizeInBits, kSecAttrKeyClass };
-    const void *vals[] = { kSecAttrKeyTypeECSECPrimeRandom, nbits, key_class };
-    CFDictionaryRef d = CFDictionaryCreate(NULL, keys, vals, key_class ? 3 : 2,
-                                           &kCFTypeDictionaryKeyCallBacks,
-                                           &kCFTypeDictionaryValueCallBacks);
-    CFRelease(nbits);
-    return d;
-}
-
-static SecKeyRef key_from_bytes(const unsigned char *bytes, size_t len, CFStringRef key_class)
-{
-    CFDataRef data = CFDataCreate(NULL, bytes, (CFIndex)len);
-    CFDictionaryRef attrs = ec_attrs(key_class);
-    SecKeyRef key = SecKeyCreateWithData(data, attrs, NULL);
-    CFRelease(attrs);
-    CFRelease(data);
-    return key;
-}
-
 /* ------------------------------------------------------------------------ */
 /* Local signing identity                                                    */
 /* ------------------------------------------------------------------------ */
 
-/* Load ~/.gasket/keys/signing.key, creating a new P-256 key on first use. */
-static SecKeyRef load_or_create_key(int *created)
+/* Load ~/.gasket/keys/signing.key into priv, creating a new P-256 key on
+ * first use. Returns 0 on success. */
+static int load_or_create_key(unsigned char priv[PRIV_LEN], int *created)
 {
     char dir[PATH_MAX], path[PATH_MAX], pubpath[PATH_MAX], gdir[PATH_MAX];
+    unsigned char pub[PUB_LEN];
     *created = 0;
     if (gasket_keys_dir(dir) != 0)
-        return NULL;
+        return -1;
     snprintf(gdir, sizeof(gdir), "%.*s", (int)(strlen(dir) - strlen("/keys")), dir);
     snprintf(path, sizeof(path), "%s/signing.key", dir);
     snprintf(pubpath, sizeof(pubpath), "%s/signing.pub", dir);
@@ -206,51 +185,36 @@ static SecKeyRef load_or_create_key(int *created)
     unsigned char *raw = NULL;
     size_t len = 0;
     if (read_file(path, &raw, &len, 4096) == 0) {
-        SecKeyRef k = len == PRIV_LEN ? key_from_bytes(raw, len, kSecAttrKeyClassPrivate) : NULL;
+        int ok = len == PRIV_LEN && gasket_ec_check_private(raw, pub) == 0;
+        if (ok)
+            memcpy(priv, raw, PRIV_LEN);
         memset(raw, 0, len);
         free(raw);
-        if (!k)
+        if (!ok)
             fprintf(stderr, "gasket: %s is not a valid P-256 private key\n", path);
-        return k;
+        return ok ? 0 : -1;
     }
     if (errno != ENOENT) {
         fprintf(stderr, "gasket: cannot read %s: %s\n", path, strerror(errno));
-        return NULL;
+        return -1;
     }
 
     if ((mkdir(gdir, 0700) < 0 && errno != EEXIST) || (mkdir(dir, 0700) < 0 && errno != EEXIST)) {
         fprintf(stderr, "gasket: cannot create %s: %s\n", dir, strerror(errno));
-        return NULL;
+        return -1;
     }
-    CFDictionaryRef attrs = ec_attrs(NULL);
-    CFErrorRef err = NULL;
-    SecKeyRef priv = SecKeyCreateRandomKey(attrs, &err); /* not stored in the keychain */
-    CFRelease(attrs);
-    if (!priv) {
+    if (gasket_ec_generate(priv, pub) != 0) {
         fputs("gasket: cannot generate ECDSA P-256 key\n", stderr);
-        if (err)
-            CFRelease(err);
-        return NULL;
+        return -1;
     }
-    CFDataRef ext = SecKeyCopyExternalRepresentation(priv, NULL);
-    SecKeyRef pub = SecKeyCopyPublicKey(priv);
-    CFDataRef pext = pub ? SecKeyCopyExternalRepresentation(pub, NULL) : NULL;
-    int ok = ext && pext && CFDataGetLength(ext) == PRIV_LEN && CFDataGetLength(pext) == PUB_LEN &&
-             write_file_excl(path, CFDataGetBytePtr(ext), PRIV_LEN, 0600) == 0 &&
-             write_file_excl(pubpath, CFDataGetBytePtr(pext), PUB_LEN, 0644) == 0;
-    if (ext)
-        CFRelease(ext);
-    if (pext)
-        CFRelease(pext);
-    if (pub)
-        CFRelease(pub);
-    if (!ok) {
+    if (write_file_excl(path, priv, PRIV_LEN, 0600) != 0 ||
+        write_file_excl(pubpath, pub, PUB_LEN, 0644) != 0) {
         fprintf(stderr, "gasket: cannot store signing key in %s: %s\n", dir, strerror(errno));
-        CFRelease(priv);
-        return NULL;
+        memset(priv, 0, PRIV_LEN);
+        return -1;
     }
     *created = 1;
-    return priv;
+    return 0;
 }
 
 static void key_id_hex(const unsigned char *pub, size_t len, char out[17])
@@ -412,8 +376,8 @@ int gasket_receipt_write(const char *project, const gasket_run_opts *opts,
 
     /* 2. Sign. */
     int created = 0;
-    SecKeyRef priv = load_or_create_key(&created);
-    if (!priv) {
+    unsigned char priv[PRIV_LEN];
+    if (load_or_create_key(priv, &created) != 0) {
         free(p);
         return -1;
     }
@@ -422,34 +386,23 @@ int gasket_receipt_write(const char *project, const gasket_run_opts *opts,
         gasket_keys_dir(dir);
         fprintf(stderr, "gasket: created ECDSA P-256 signing key in %s\n", dir);
     }
-    CFDataRef msg = CFDataCreate(NULL, (const UInt8 *)p, (CFIndex)plen);
-    CFErrorRef err = NULL;
-    CFDataRef sig = SecKeyCreateSignature(priv, kSecKeyAlgorithmECDSASignatureMessageX962SHA256, msg, &err);
-    SecKeyRef pub = SecKeyCopyPublicKey(priv);
-    CFDataRef pext = pub ? SecKeyCopyExternalRepresentation(pub, NULL) : NULL;
-    CFRelease(msg);
-    CFRelease(priv);
-    if (pub)
-        CFRelease(pub);
-    if (!sig || !pext || CFDataGetLength(pext) != PUB_LEN) {
+    unsigned char sig[GASKET_EC_SIG_MAX];
+    size_t siglen = 0;
+    int signed_ok = gasket_ec_sign(priv, p, plen, sig, &siglen) == 0;
+    unsigned char pub[PUB_LEN];
+    memcpy(pub, priv, PUB_LEN); /* X9.63 private key starts with the public point */
+    memset(priv, 0, sizeof(priv));
+    if (!signed_ok) {
         fputs("gasket: cannot sign receipt\n", stderr);
-        if (sig)
-            CFRelease(sig);
-        if (pext)
-            CFRelease(pext);
-        if (err)
-            CFRelease(err);
         free(p);
         return -1;
     }
 
     char phash[65], kid[17];
     gasket_sha256_hex(p, plen, phash);
-    key_id_hex(CFDataGetBytePtr(pext), PUB_LEN, kid);
-    char *pub_b64 = b64_encode(CFDataGetBytePtr(pext), PUB_LEN);
-    char *sig_b64 = b64_encode(CFDataGetBytePtr(sig), (size_t)CFDataGetLength(sig));
-    CFRelease(sig);
-    CFRelease(pext);
+    key_id_hex(pub, PUB_LEN, kid);
+    char *pub_b64 = b64_encode(pub, PUB_LEN);
+    char *sig_b64 = b64_encode(sig, siglen);
     char *doc = (pub_b64 && sig_b64) ? render_receipt(p, plen, phash, kid, pub_b64, sig_b64) : NULL;
     free(pub_b64);
     free(sig_b64);
@@ -597,17 +550,12 @@ int gasket_receipt_verify(const char *path)
     }
 
     /* 4. ECDSA P-256 signature over the exact payload bytes. */
-    SecKeyRef key = key_from_bytes(pub, PUB_LEN, kSecAttrKeyClassPublic);
-    if (!key) {
+    int vr = gasket_ec_verify(pub, ps, plen, sig, (size_t)siglen);
+    if (vr < 0) {
         free(raw);
         return invalid(path, "public key is not a valid P-256 point");
     }
-    CFDataRef msg = CFDataCreate(NULL, (const UInt8 *)ps, (CFIndex)plen);
-    CFDataRef sd = CFDataCreate(NULL, sig, siglen);
-    Boolean ok = SecKeyVerifySignature(key, kSecKeyAlgorithmECDSASignatureMessageX962SHA256, msg, sd, NULL);
-    CFRelease(msg);
-    CFRelease(sd);
-    CFRelease(key);
+    int ok = vr == 1;
     free(raw);
     if (!ok)
         return invalid(path, "ECDSA P-256 signature does not verify");

@@ -3,13 +3,14 @@
  * Copyright 2026 Zarqnix Private Limited
  * SPDX-License-Identifier: Apache-2.0
  *
- * OS-level containment:
+ * OS-level containment, the parts that are the same on every platform:
  *   1. scrub sensitive inherited environment variables (--allow-env opts back in);
- *   2. write a temporary (deny default) Seatbelt profile bound to the cwd;
- *   3. run the command under /usr/bin/sandbox-exec and return its exit status.
+ *   2. prepare the platform sandbox (platform.h) bound to the cwd;
+ *   3. run the command inside it, record the run and sign the receipt.
  */
 #define _DARWIN_C_SOURCE 1
 #include "gasket.h"
+#include "platform.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -24,11 +25,13 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#ifdef __APPLE__
 #include <util.h>
+#else
+#include <pty.h>
+#endif
 
 extern char **environ;
-
-#define SANDBOX_EXEC "/usr/bin/sandbox-exec"
 
 /* ------------------------------------------------------------------------ */
 /* Environment scrubbing                                                     */
@@ -89,9 +92,9 @@ static int env_allowed(const gasket_run_opts *opts, const char *entry, size_t le
 }
 
 /*
- * Build the scrubbed environment for the child. TMPDIR is pointed at
- * /private/tmp (the only writable area outside the project) unless the
- * caller explicitly allowed TMPDIR through. Returned array and strings
+ * Build the scrubbed environment for the child. TMPDIR is pointed at the
+ * sandbox's temporary folder (the only writable area outside the project)
+ * unless the caller explicitly allowed TMPDIR through. Returned array and strings
  * are heap-allocated; the caller frees them with free_env().
  */
 static char **build_env(const gasket_run_opts *opts, size_t *stripped)
@@ -129,7 +132,10 @@ static char **build_env(const gasket_run_opts *opts, size_t *stripped)
         out++;
     }
     if (!tmpdir_allowed) {
-        env[out] = strdup("TMPDIR=/private/tmp/");
+        size_t tl = strlen(gasket_platform_tmpdir()) + sizeof("TMPDIR=");
+        env[out] = malloc(tl);
+        if (env[out])
+            snprintf(env[out], tl, "TMPDIR=%s", gasket_platform_tmpdir());
         if (!env[out])
             goto oom;
         out++;
@@ -150,205 +156,6 @@ static void free_env(char **env)
     for (size_t i = 0; env[i]; i++)
         free(env[i]);
     free(env);
-}
-
-/* ------------------------------------------------------------------------ */
-/* Seatbelt profile                                                          */
-/* ------------------------------------------------------------------------ */
-
-/*
- * The profile. Seatbelt evaluates the LAST matching rule, so the explicit
- * secret denials come after every allow. It must begin with (deny default)
- * and never contain (allow default).
- */
-static const char PROFILE_HEAD[] =
-    "(version 1)\n"
-    "(deny default)\n"
-    "\n"
-    ";; Gasket v0.1 strict profile. Parameters: PROJECT_DIR, HOME_SSH, HOME_AWS.\n"
-    "\n"
-    ";; Processes\n"
-    "(allow process-exec)\n"
-    "(allow process-fork)\n"
-    "(allow sysctl-read)\n"
-    "(allow signal (target same-sandbox))\n"
-    "\n"
-    ";; Path resolution (stat/getcwd/realpath need metadata on ancestors).\n"
-    "(allow file-read-metadata)\n"
-    ";; dyld lists the root directory at startup; without this every exec aborts.\n"
-    "(allow file-read-data (literal \"/\"))\n"
-    "\n"
-    ";; Read-only system locations\n"
-    "(allow file-read*\n"
-    "  (subpath \"/usr\")\n"
-    "  (subpath \"/bin\")\n"
-    "  (subpath \"/sbin\")\n"
-    "  (subpath \"/System\")\n"
-    "  (subpath \"/Library\")\n"
-    "  (subpath \"/opt/homebrew\")\n"
-    "  (subpath \"/private/var/db\"))\n"
-    ";; Name-resolution tables (read-only), needed to resolve localhost.\n"
-    "(allow file-read*\n"
-    "  (literal \"/private/etc/hosts\")\n"
-    "  (literal \"/private/etc/services\")\n"
-    "  (literal \"/private/etc/protocols\")\n"
-    "  (subpath \"/private/etc/ssl\"))\n"
-    "\n"
-    ";; Standard device nodes and the controlling terminal\n"
-    "(allow file-read* file-write* file-ioctl\n"
-    "  (literal \"/dev/null\")\n"
-    "  (literal \"/dev/zero\")\n"
-    "  (literal \"/dev/tty\")\n"
-    "  (regex #\"^/dev/ttys[0-9]+$\"))\n"
-    "(allow file-read*\n"
-    "  (literal \"/dev/random\")\n"
-    "  (literal \"/dev/urandom\"))\n"
-    "\n"
-    ";; Read/write only inside the project workspace and /private/tmp\n"
-    "(allow file-read* file-write*\n"
-    "  (subpath (param \"PROJECT_DIR\"))\n"
-    "  (subpath \"/private/tmp\"))\n"
-    "\n";
-
-static const char PROFILE_NET_LOCAL[] =
-    ";; Network: localhost only (default). Use --allow-net for cloud APIs.\n"
-    "(allow network-outbound (remote ip \"localhost:*\"))\n"
-    "(allow network-inbound (local ip \"localhost:*\"))\n"
-    "(allow system-socket)\n"
-    "\n";
-
-static const char PROFILE_NET_OPEN[] =
-    ";; Network: --allow-net (outbound to any host, plus DNS and TLS trust).\n"
-    "(allow network-outbound)\n"
-    "(allow file-read*\n"
-    "  (literal \"/private/etc/resolv.conf\")\n"
-    "  (literal \"/private/var/run/resolv.conf\"))\n"
-    "(allow network-inbound (local ip \"localhost:*\"))\n"
-    "(allow system-socket)\n"
-    "(allow mach-lookup\n"
-    "  (global-name \"com.apple.dnssd.service\")\n"
-    "  (global-name \"com.apple.trustd\")\n"
-    "  (global-name \"com.apple.trustd.agent\")\n"
-    "  (global-name \"com.apple.TrustEvaluationAgent\"))\n"
-    "\n";
-
-static const char PROFILE_TAIL[] =
-    ";; Secrets: explicit denials. Evaluated last, so they override every allow.\n"
-    "(deny file-read* file-write*\n"
-    "  (subpath (param \"HOME_SSH\"))\n"
-    "  (subpath (param \"HOME_GASKET\"))\n"
-    "  (subpath (param \"HOME_AWS\"))\n"
-    "  (regex #\".*/\\.env(\\..+)?$\"))\n"
-    ";; The flight recorder and receipt are written by Gasket, never by the child.\n"
-    "(deny file-write*\n"
-    "  (subpath (string-append (param \"PROJECT_DIR\") \"/.gasket\"))\n"
-    "  (literal (string-append (param \"PROJECT_DIR\") \"/" GASKET_RECEIPT_FILE "\")))\n";
-
-/* Append an SBPL string literal (escaping " and \\). */
-static int sbpl_str(char *buf, size_t cap, size_t *len, const char *s)
-{
-    if (*len + 1 >= cap)
-        return -1;
-    buf[(*len)++] = '"';
-    for (; *s; s++) {
-        if (*len + 3 >= cap)
-            return -1;
-        if (*s == '"' || *s == '\\')
-            buf[(*len)++] = '\\';
-        buf[(*len)++] = *s;
-    }
-    buf[(*len)++] = '"';
-    buf[*len] = '\0';
-    return 0;
-}
-
-static int append(char *buf, size_t cap, size_t *len, const char *s)
-{
-    size_t n = strlen(s);
-    if (*len + n >= cap)
-        return -1;
-    memcpy(buf + *len, s, n + 1);
-    *len += n;
-    return 0;
-}
-
-const char *gasket_profile_text(const gasket_run_opts *opts, char *buf, size_t cap)
-{
-    size_t len = 0;
-    buf[0] = '\0';
-    if (append(buf, cap, &len, PROFILE_HEAD) ||
-        append(buf, cap, &len, opts->allow_net ? PROFILE_NET_OPEN : PROFILE_NET_LOCAL))
-        return NULL;
-    if (opts->allow_path_count) {
-        if (append(buf, cap, &len, ";; --allow-path (explicit, recorded and signed)\n(allow file-read* file-write*"))
-            return NULL;
-        for (size_t i = 0; i < opts->allow_path_count; i++)
-            if (append(buf, cap, &len, "\n  (subpath ") ||
-                sbpl_str(buf, cap, &len, opts->allow_path[i]) || append(buf, cap, &len, ")"))
-                return NULL;
-        if (append(buf, cap, &len, ")\n\n"))
-            return NULL;
-    }
-    if (append(buf, cap, &len, PROFILE_TAIL))
-        return NULL;
-    return buf;
-}
-
-/*
- * Read-only profile for Gasket's own `git` calls. The agent can edit the
- * project's Git configuration, and Git can be configured to run programs
- * (core.fsmonitor, filters, textconv). So git gets no fork, no exec except
- * itself, no writes and no network.
- */
-const char *gasket_git_profile(const char *git, const char *project, char *buf, size_t cap)
-{
-    size_t len = 0;
-    buf[0] = '\0';
-    if (append(buf, cap, &len,
-               "(version 1)\n(deny default)\n"
-               "(allow sysctl-read)\n"
-               "(allow file-read-metadata)\n"
-               "(allow file-read-data (literal \"/\"))\n"
-               "(allow file-read* file-write-data (literal \"/dev/null\"))\n"
-               "(allow file-read* (subpath \"/usr\") (subpath \"/System\") (subpath \"/Library\")\n"
-               "  (subpath \"/opt/homebrew\") (subpath \"/private/var/db\")\n"
-               "  (subpath \"/Applications/Xcode.app\"))\n"
-               "(allow process-exec (literal ") ||
-        sbpl_str(buf, cap, &len, git) ||
-        append(buf, cap, &len, "))\n(allow file-read* (subpath ") ||
-        sbpl_str(buf, cap, &len, project) || append(buf, cap, &len, "))\n"))
-        return NULL;
-
-    /* The project may be a subfolder of a repository: also allow reading that
-     * repository's .git folder and the ignore/attribute files on the way up. */
-    char dir[PATH_MAX], path[PATH_MAX];
-    if (snprintf(dir, sizeof(dir), "%s", project) >= (int)sizeof(dir))
-        return NULL;
-    static const char *const names[] = { ".git", ".gitignore", ".gitattributes" };
-    size_t rules = len;
-    for (;;) {
-        /* Listing the folder itself: git steps up through it to find .git. */
-        if (append(buf, cap, &len, "(allow file-read-data (literal ") ||
-            sbpl_str(buf, cap, &len, dir) || append(buf, cap, &len, "))\n"))
-            return NULL;
-        for (size_t i = 0; i < 3; i++) {
-            if (snprintf(path, sizeof(path), "%s/%s", dir, names[i]) >= (int)sizeof(path))
-                return NULL;
-            if (append(buf, cap, &len, "(allow file-read* (subpath ") ||
-                sbpl_str(buf, cap, &len, path) || append(buf, cap, &len, "))\n"))
-                return NULL;
-        }
-        struct stat st;
-        if (snprintf(path, sizeof(path), "%s/.git", dir) < (int)sizeof(path) &&
-            lstat(path, &st) == 0)
-            return buf;
-        char *slash = strrchr(dir, '/');
-        if (!slash || slash == dir)
-            break;
-        *slash = '\0';
-    }
-    buf[rules] = '\0'; /* no repository above the project: no extra access */
-    return buf;
 }
 
 /* realpath() that also works for paths that do not exist yet: resolve the
@@ -406,7 +213,11 @@ int gasket_sandbox_run(const gasket_run_opts *in_opts)
     if (eff.pty < 0)
         eff.pty = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
     const gasket_run_opts *opts = &eff;
-    char project[PATH_MAX], ssh[PATH_MAX], aws[PATH_MAX], tmp[PATH_MAX];
+    gasket_sandbox sb;
+    memset(&sb, 0, sizeof(sb));
+    sb.opts = opts;
+    char tmp[PATH_MAX];
+    char *project = sb.project, *ssh = sb.home_ssh, *aws = sb.home_aws;
 
     if (!getcwd(tmp, sizeof(tmp)) || !realpath(tmp, project)) {
         perror("gasket: cannot resolve working directory");
@@ -433,91 +244,46 @@ int gasket_sandbox_run(const gasket_run_opts *in_opts)
         fputs("gasket: cannot resolve ~/.ssh or ~/.aws\n", stderr);
         return GASKET_EXIT_SANDBOX;
     }
+    if (snprintf(tmp, sizeof(tmp), "%s/.gasket", home_real) >= (int)sizeof(tmp) ||
+        resolve_path(tmp, sb.home_gasket) != 0) {
+        fputs("gasket: cannot resolve ~/.gasket\n", stderr);
+        return GASKET_EXIT_SANDBOX;
+    }
 
-    /* Write the temporary profile. */
-    static char profile[8192 + GASKET_MAX_ALLOW_PATH * (2 * PATH_MAX + 16)];
-    if (!gasket_profile_text(opts, profile, sizeof(profile))) {
-        fputs("gasket: internal error: profile too large\n", stderr);
+    /* Active policy: hashed into the receipt. */
+    static char policy[16384 + GASKET_MAX_ALLOW_PATH * (2 * PATH_MAX + 16) + 4 * (PATH_MAX + 16)];
+    if (gasket_platform_prepare(&sb, policy, sizeof(policy)) != 0)
         return GASKET_EXIT_SANDBOX;
-    }
-    char sb_path[] = "/private/tmp/gasket-XXXXXX.sb";
-    int fd = mkstemps(sb_path, 3);
-    if (fd < 0) {
-        perror("gasket: cannot create sandbox profile");
-        return GASKET_EXIT_SANDBOX;
-    }
-    size_t plen = strlen(profile);
-    if (write(fd, profile, plen) != (ssize_t)plen) {
-        perror("gasket: cannot write sandbox profile");
-        close(fd);
-        unlink(sb_path);
-        return GASKET_EXIT_SANDBOX;
-    }
-    close(fd);
 
     size_t stripped = 0;
     char **env = build_env(opts, &stripped);
     if (!env) {
         fputs("gasket: out of memory\n", stderr);
-        unlink(sb_path);
+        gasket_platform_cleanup(&sb);
         return GASKET_EXIT_SANDBOX;
     }
 
-    /* sandbox-exec -f <sb> -D PROJECT_DIR=.. -D HOME_SSH=.. -D HOME_AWS=.. -- cmd... */
-    char d_project[PATH_MAX + 16], d_ssh[PATH_MAX + 16], d_aws[PATH_MAX + 16];
-    char d_gasket[PATH_MAX + 16], gasket_home[PATH_MAX];
-    if (snprintf(tmp, sizeof(tmp), "%s/.gasket", home_real) >= (int)sizeof(tmp) ||
-        resolve_path(tmp, gasket_home) != 0) {
-        fputs("gasket: cannot resolve ~/.gasket\n", stderr);
-        free_env(env);
-        unlink(sb_path);
-        return GASKET_EXIT_SANDBOX;
-    }
-    snprintf(d_gasket, sizeof(d_gasket), "HOME_GASKET=%s", gasket_home);
-    snprintf(d_project, sizeof(d_project), "PROJECT_DIR=%s", project);
-    snprintf(d_ssh, sizeof(d_ssh), "HOME_SSH=%s", ssh);
-    snprintf(d_aws, sizeof(d_aws), "HOME_AWS=%s", aws);
-
-    size_t fixed = 12;
-    char **argv = calloc(fixed + (size_t)opts->argc + 1, sizeof(char *));
+    char **argv = calloc((size_t)opts->argc + 1, sizeof(char *));
     if (!argv) {
         free_env(env);
-        unlink(sb_path);
+        gasket_platform_cleanup(&sb);
         fputs("gasket: out of memory\n", stderr);
         return GASKET_EXIT_SANDBOX;
     }
-    size_t k = 0;
-    argv[k++] = (char *)SANDBOX_EXEC;
-    argv[k++] = (char *)"-f";
-    argv[k++] = sb_path;
-    argv[k++] = (char *)"-D";
-    argv[k++] = d_project;
-    argv[k++] = (char *)"-D";
-    argv[k++] = d_ssh;
-    argv[k++] = (char *)"-D";
-    argv[k++] = d_aws;
-    argv[k++] = (char *)"-D";
-    argv[k++] = d_gasket;
-    argv[k++] = (char *)"--";
     for (int i = 0; i < opts->argc; i++)
-        argv[k++] = opts->argv[i];
-    argv[k] = NULL;
+        argv[i] = opts->argv[i];
+    argv[opts->argc] = NULL;
 
     if (getenv("GASKET_DEBUG"))
-        fprintf(stderr, "gasket: project=%s ssh=%s aws=%s stripped_env=%zu net=%s pty=%d allow_paths=%zu profile=%s\n",
+        fprintf(stderr, "gasket: project=%s ssh=%s aws=%s stripped_env=%zu net=%s pty=%d allow_paths=%zu\n",
                 project, ssh, aws, stripped, opts->allow_net ? "open" : "localhost", opts->pty,
-                opts->allow_path_count, sb_path);
-
-    /* Active policy = profile text + the parameter values it is bound to. */
-    static char policy[sizeof(profile) + 4 * (PATH_MAX + 16)];
-    snprintf(policy, sizeof(policy), "%s\n;; %s\n;; %s\n;; %s\n;; %s\n", profile, d_project, d_ssh,
-             d_aws, d_gasket);
+                opts->allow_path_count);
 
     gasket_recorder *rec = gasket_recorder_begin(opts, project, stripped, policy);
     if (!rec) {
         free(argv);
         free_env(env);
-        unlink(sb_path);
+        gasket_platform_cleanup(&sb);
         return GASKET_EXIT_SANDBOX;
     }
 
@@ -547,7 +313,7 @@ int gasket_sandbox_run(const gasket_run_opts *in_opts)
             gasket_recorder_free(rec);
             free(argv);
             free_env(env);
-            unlink(sb_path);
+            gasket_platform_cleanup(&sb);
             return GASKET_EXIT_SANDBOX;
         }
         pid = fork();
@@ -557,7 +323,7 @@ int gasket_sandbox_run(const gasket_run_opts *in_opts)
         gasket_recorder_free(rec);
         free(argv);
         free_env(env);
-        unlink(sb_path);
+        gasket_platform_cleanup(&sb);
         return GASKET_EXIT_SANDBOX;
     }
     if (pid == 0) {
@@ -569,8 +335,7 @@ int gasket_sandbox_run(const gasket_run_opts *in_opts)
             close(err_pipe[0]);
             close(err_pipe[1]);
         }
-        execve(SANDBOX_EXEC, argv, env);
-        fprintf(stderr, "gasket: cannot execute %s: %s\n", SANDBOX_EXEC, strerror(errno));
+        gasket_platform_exec(&sb, argv, env);
         _exit(GASKET_EXIT_SANDBOX);
     }
 
@@ -612,7 +377,7 @@ int gasket_sandbox_run(const gasket_run_opts *in_opts)
     sigaction(SIGHUP, &old_hup, NULL);
     free(argv);
     free_env(env);
-    unlink(sb_path);
+    gasket_platform_cleanup(&sb);
 
     int code = WIFEXITED(status) ? WEXITSTATUS(status)
              : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : GASKET_EXIT_SANDBOX;

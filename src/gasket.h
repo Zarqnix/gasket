@@ -6,6 +6,7 @@
 #ifndef GASKET_H
 #define GASKET_H
 
+#include <limits.h>
 #include <signal.h>
 #include <stddef.h>
 
@@ -36,11 +37,9 @@ typedef struct {
     int argc;
 } gasket_run_opts;
 
-/* sandbox.c: OS-level containment. */
+/* sandbox.c: OS-level containment (platform parts in platform.h). */
 int gasket_sandbox_run(const gasket_run_opts *opts);
 int gasket_env_is_sensitive(const char *name, size_t len);
-const char *gasket_profile_text(const gasket_run_opts *opts, char *buf, size_t cap);
-const char *gasket_git_profile(const char *git, const char *project, char *buf, size_t cap);
 
 /* What a finished run produced; feeds the signed receipt. */
 typedef struct {
@@ -71,6 +70,6 @@ void gasket_options_sha256(const gasket_run_opts *opts, int pty, char out[65]);
 int gasket_receipt_verify(const char *path);
 int gasket_receipt_write(const char *project, const gasket_run_opts *opts,
                          const gasket_run_result *res);
-int gasket_keys_dir(char out[1024]);
+int gasket_keys_dir(char out[PATH_MAX]);
 
 #endif /* GASKET_H */

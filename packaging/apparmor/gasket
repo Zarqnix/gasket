@@ -15,7 +15,8 @@ abi <abi/4.0>,
 
 include <tunables/global>
 
-profile gasket /{usr/local/bin,usr/bin,@{HOME}/.local/bin}/gasket flags=(unconfined) {
+# Not @{HOME}/.local/bin: @{HOME} ends in a slash, so that pattern never matched.
+profile gasket /{usr/local/bin,usr/bin,home/*/.local/bin,root/.local/bin}/gasket flags=(unconfined) {
   userns,
 
   include if exists <local/gasket>

@@ -116,6 +116,15 @@ jobs:
           if /usr/local/bin/gasket run --no-pty -- cat .env; then exit 1; fi
           /usr/local/bin/gasket run --no-pty -- sh -c 'echo ok > hello.txt' && grep -q ok hello.txt
           /usr/local/bin/gasket verify gasket_receipt.json
+      - name: AppArmor profile also covers ~/.local/bin, where the installer puts gasket
+        if: matrix.apparmor
+        run: |
+          install -D -m 0755 gasket "$HOME/.local/bin/gasket"
+          mkdir -p "$HOME/aa-local" && cd "$HOME/aa-local"
+          echo 'API_KEY=not-a-real-secret' > .env
+          if "$HOME/.local/bin/gasket" run --no-pty -- cat .env; then exit 1; fi
+          "$HOME/.local/bin/gasket" run --no-pty -- sh -c 'echo ok > hello.txt' && grep -q ok hello.txt
+          "$HOME/.local/bin/gasket" verify gasket_receipt.json
       - name: Allow user namespaces for the build-folder binary used by the tests
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Make a receipt for the cross-platform check

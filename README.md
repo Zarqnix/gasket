@@ -136,6 +136,19 @@ gasket run --allow-net \
 
 The agent needs `--allow-net` to reach its model and `--allow-path` for its own settings.
 
+On Linux, OpenCode's installer puts the program in `~/.opencode`, which Gasket blocks unless you
+share it read-only. The Linux version we tested has no `--standalone` option, so leave it out:
+
+```sh
+gasket run --allow-net \
+  --allow-read ~/.opencode \
+  --allow-path ~/.config/opencode \
+  --allow-path ~/.local/share/opencode \
+  --allow-path ~/.local/state/opencode \
+  --allow-path ~/.cache/opencode \
+  -- opencode
+```
+
 If you have a `~/.gitconfig` file, Git inside Gasket stops with "unable to access". To let the
 agent use Git, add `--allow-path ~/.gitconfig`. The agent can then read and edit that file.
 
@@ -160,7 +173,7 @@ gasket verify gasket_receipt.json
 |---|---|
 | macOS, Apple silicon | **Supported.** Tested on macOS 27.2.1 |
 | macOS, Intel | Included in the universal binary, but not yet run on an Intel Mac |
-| Linux x86_64 and arm64 | **Supported.** Self-check passes on Ubuntu 22.04 and 24.04 (x86_64 and arm64). Not yet tested with an agent on a Linux machine |
+| Linux x86_64 and arm64 | **Supported.** Self-check passes on Ubuntu 22.04 and 24.04 (x86_64 and arm64). OpenCode tested on Ubuntu 24.04 arm64; x86_64 not yet tested with an agent |
 | Windows | Through WSL2 with the Linux build. Not tested yet |
 
 The macOS binary targets macOS 13 and later and uses Apple's Seatbelt sandbox. The Linux binary
@@ -168,7 +181,7 @@ uses Landlock with user, mount, PID and network namespaces.
 
 | Agent | Status in v0.1.2 |
 |---|---|
-| OpenCode 2.5.1 | **Works** on macOS with `--standalone`, for single prompts and the interactive screen |
+| OpenCode 2.5.1 | **Works** on macOS with `--standalone`, for single prompts and the interactive screen. **Works** on Ubuntu 24.04 arm64 (Linux build, tested 13 December) for a single prompt, with the Linux command below |
 | Codex CLI 0.177.4 | **Works** on macOS for single prompts, with `SSL_CERT_FILE` and Codex's own sandbox turned off (see below) |
 | Claude Code 2.1.191 | **Works** on macOS for single prompts, with a token from `claude setup-token` (see below) |
 | Gemini CLI 0.73.0 | Starts inside Gasket on macOS. Google no longer accepts personal accounts in Gemini CLI, so a live prompt is untested |

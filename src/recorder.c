@@ -583,11 +583,12 @@ static void write_violation(gasket_recorder *r, const char *line, size_t n, cons
 
 /* A refusal as the command reports it. macOS says "Operation not permitted";
  * Linux (Landlock) says "Permission denied", or "Read-only file system" for
- * the recorder's own files. */
+ * the recorder's own files. Some agents (OpenCode) print "PermissionDenied". */
 static void rec_violation(gasket_recorder *r, const char *line, size_t n, const char *source)
 {
     if (!(contains_ci(line, n, "Operation not permitted") || contains_ci(line, n, "deny(") ||
-          contains_ci(line, n, "Permission denied") || contains_ci(line, n, "Read-only file system")))
+          contains_ci(line, n, "Permission denied") ||
+          contains_ci(line, n, "PermissionDenied") || contains_ci(line, n, "Read-only file system")))
         return;
     r->violations++;
     if (r->violations > MAX_VIOLATIONS)

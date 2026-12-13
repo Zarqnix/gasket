@@ -204,14 +204,34 @@ static void die(const char *what)
     _exit(GASKET_EXIT_SANDBOX);
 }
 
-/* Can this process create a user namespace? (Ubuntu 23.10+ can forbid it.) */
+static int try_write(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    ssize_t n = (ssize_t)strlen(text);
+    int ok = write(fd, text, (size_t)n) == n;
+    close(fd);
+    return ok ? 0 : -1;
+}
+
+/* Can this process create a user namespace and map itself into it? Ubuntu
+ * 23.10+ can forbid it. Without Gasket's AppArmor profile, unshare() can still
+ * succeed there while the mapping fails, so test the mapping too. */
 static int userns_works(void)
 {
+    uid_t uid = getuid();
     pid_t pid = fork();
     if (pid < 0)
         return 0;
-    if (pid == 0)
-        _exit(unshare(CLONE_NEWUSER) == 0 ? 0 : 1);
+    if (pid == 0) {
+        char map[64];
+        snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)uid, (unsigned)uid);
+        _exit(unshare(CLONE_NEWUSER) == 0 && try_write("/proc/self/setgroups", "deny") == 0 &&
+                      try_write("/proc/self/uid_map", map) == 0
+                  ? 0
+                  : 1);
+    }
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
         ;
@@ -244,9 +264,13 @@ int gasket_platform_prepare(gasket_sandbox *sb, char *policy, size_t cap)
         return -1;
     }
     if (!userns_works()) {
-        fputs("gasket: this system does not allow unprivileged user namespaces, which Gasket needs.\n"
-              "  On Ubuntu 23.10 or later, install Gasket's AppArmor profile, or allow them with\n"
-              "  'sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0'.\n", stderr);
+        fputs("gasket: this system does not let Gasket create its sandbox (unprivileged user\n"
+              "  namespaces are blocked). Refusing to run without a sandbox.\n"
+              "  On Ubuntu 23.10 or later, install Gasket's AppArmor profile once:\n"
+              "    curl -fsSLo gasket.apparmor https://raw.githubusercontent.com/Zarqnix/gasket/main/packaging/apparmor/gasket\n"
+              "    sudo install -m 0644 gasket.apparmor /etc/apparmor.d/gasket\n"
+              "    sudo apparmor_parser -r /etc/apparmor.d/gasket\n"
+              "  It covers gasket in /usr/local/bin, /usr/bin and ~/.local/bin.\n", stderr);
         return -1;
     }
 

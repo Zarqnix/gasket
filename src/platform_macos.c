@@ -258,8 +258,9 @@ static const char *gasket_git_profile(const char *git, const char *project, char
 typedef struct {
     char sb_path[64];
     char tag[32];   /* per-run marker on denials, so the log shows this run's */
-    pid_t log_pid;  /* `log stream` watching for this run's denials */
-    int log_fd;
+    pid_t log_pid;  /* helper that follows `log stream` for this run's denials */
+    int log_fd;     /* results from the helper */
+    int ctl_fd;     /* closed to tell the helper the run has ended */
     char d_project[PATH_MAX + 16], d_ssh[PATH_MAX + 16], d_aws[PATH_MAX + 16];
     char d_gasket[PATH_MAX + 16];
 } macos_state;
@@ -272,6 +273,7 @@ int gasket_platform_prepare(gasket_sandbox *sb, char *policy, size_t cap)
     memset(st, 0, sizeof(*st));
     st->log_pid = -1;
     st->log_fd = -1;
+    st->ctl_fd = -1;
     sb->impl = st;
 
     static char profile[8192 + 2 * GASKET_MAX_ALLOW_PATH * (2 * PATH_MAX + 16)];
@@ -369,6 +371,10 @@ void gasket_platform_exec(gasket_sandbox *sb, char *const argv[], char *const en
 
 static void stop_log(macos_state *st)
 {
+    if (st->ctl_fd >= 0) {
+        close(st->ctl_fd);
+        st->ctl_fd = -1;
+    }
     if (st->log_pid > 0) {
         kill(st->log_pid, SIGTERM);
         while (waitpid(st->log_pid, NULL, 0) < 0 && errno == EINTR)
@@ -396,92 +402,19 @@ void gasket_platform_cleanup(gasket_sandbox *sb)
 /* Refusals from the unified log                                             */
 /* ------------------------------------------------------------------------ */
 
+/*
+ * A helper process follows `log stream` for this run's tag while the command
+ * runs, and keeps only the entries that count. The log drops entries when its
+ * reader falls behind, so it is read continuously, not after the run; Gasket
+ * itself stays single-threaded. When the run ends, the helper drains what is
+ * still arriving and sends its entries back, one per line.
+ */
+
 static long long now_ms(void)
 {
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return (long long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
-}
-
-/* Read what `log stream` has written, until idle_ms pass with no data or
- * max_ms in total. Appends to buf. Returns 0, or -1 when the stream ended. */
-static int read_log(macos_state *st, char **buf, size_t *len, size_t *cap, int idle_ms, int max_ms,
-                    int stop_on_data)
-{
-    long long end = now_ms() + max_ms;
-    for (;;) {
-        long long left = end - now_ms();
-        if (left <= 0)
-            return 0;
-        struct pollfd p = { .fd = st->log_fd, .events = POLLIN };
-        int r = poll(&p, 1, (int)(left < idle_ms ? left : idle_ms));
-        if (r < 0 && errno == EINTR)
-            continue;
-        if (r <= 0)
-            return 0; /* idle */
-        if (*len + 4096 + 1 > *cap) {
-            size_t nc = *cap ? *cap * 2 : 16384;
-            if (nc > (size_t)8 << 20)
-                return 0; /* enough */
-            char *nb = realloc(*buf, nc);
-            if (!nb)
-                return 0;
-            *buf = nb;
-            *cap = nc;
-        }
-        ssize_t n = read(st->log_fd, *buf + *len, 4096);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
-            return -1;
-        *len += (size_t)n;
-        (*buf)[*len] = '\0';
-        if (stop_on_data)
-            return 0;
-    }
-}
-
-void gasket_platform_watch_start(gasket_sandbox *sb)
-{
-    macos_state *st = sb->impl;
-    if (!st || access("/usr/bin/log", X_OK) != 0)
-        return;
-    char pred[128];
-    snprintf(pred, sizeof(pred), "sender == \"Sandbox\" AND eventMessage CONTAINS \"%s\"", st->tag);
-    int p[2];
-    if (pipe(p) < 0)
-        return;
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(p[0]);
-        close(p[1]);
-        return;
-    }
-    if (pid == 0) {
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) {
-            dup2(devnull, STDIN_FILENO);
-            dup2(devnull, STDERR_FILENO);
-        }
-        dup2(p[1], STDOUT_FILENO);
-        close(p[0]);
-        close(p[1]);
-        setpgid(0, 0); /* not in the terminal's group: Ctrl-C is for the agent */
-        char *const argv[] = { "/usr/bin/log", "stream", "--style", "compact", "--predicate", pred, NULL };
-        char *const env[] = { "PATH=/usr/bin:/bin", "LC_ALL=C", NULL };
-        execve(argv[0], argv, env);
-        _exit(127);
-    }
-    close(p[1]);
-    fcntl(p[0], F_SETFD, FD_CLOEXEC);
-    st->log_pid = pid;
-    st->log_fd = p[0];
-    /* Wait for its header line, so the first denials are not missed. */
-    char *buf = NULL;
-    size_t len = 0, cap = 0;
-    if (read_log(st, &buf, &len, &cap, 2000, 2000, 1) != 0 || len == 0)
-        stop_log(st); /* not available (for example, no permission to read the log) */
-    free(buf);
 }
 
 /* Counted: refusals of secrets and of the recorder's files, writes outside
@@ -502,17 +435,6 @@ static int entry_start(const char *line)
     return strlen(line) > 10 && line[0] >= '0' && line[0] <= '9' && line[4] == '-' && line[7] == '-';
 }
 
-static char *append_line(char *entry, const char *line)
-{
-    size_t a = strlen(entry), b = strlen(line);
-    char *e = realloc(entry, a + b + 2);
-    if (!e)
-        return entry;
-    e[a] = ' ';
-    memcpy(e + a + 1, line, b + 1);
-    return e;
-}
-
 typedef struct {
     char **v;
     size_t n, cap;
@@ -521,7 +443,7 @@ typedef struct {
 static void consider(const char *entry, const char *tag, line_list *out)
 {
     const char *msg = strstr(entry, "Sandbox:");
-    if (!msg || !counted(entry, tag))
+    if (!msg || !counted(entry, tag) || out->n >= 4096)
         return;
     for (size_t i = 0; i < out->n; i++)
         if (strcmp(out->v[i], msg) == 0)
@@ -539,41 +461,305 @@ static void consider(const char *entry, const char *tag, line_list *out)
         out->n++;
 }
 
+/* Streaming parser: the rule's message (this run's tag) is printed on the
+ * line after the denial, so an entry is joined across lines. */
+typedef struct {
+    char line[8192];
+    size_t llen;
+    char entry[16384];
+    size_t elen;
+    int have_entry;
+} log_parser;
+
+static void parser_end_entry(log_parser *p, const char *tag, line_list *out)
+{
+    if (p->have_entry) {
+        p->entry[p->elen] = '\0';
+        consider(p->entry, tag, out);
+    }
+    p->have_entry = 0;
+    p->elen = 0;
+}
+
+static void parser_line(log_parser *p, const char *tag, line_list *out)
+{
+    p->line[p->llen] = '\0';
+    if (entry_start(p->line)) {
+        parser_end_entry(p, tag, out);
+        p->have_entry = 1;
+    } else if (!p->have_entry || p->llen == 0) {
+        p->llen = 0;
+        return;
+    } else if (p->elen < sizeof(p->entry) - 1) {
+        p->entry[p->elen++] = ' ';
+    }
+    size_t k = p->llen < sizeof(p->entry) - 1 - p->elen ? p->llen : sizeof(p->entry) - 1 - p->elen;
+    memcpy(p->entry + p->elen, p->line, k);
+    p->elen += k;
+    p->llen = 0;
+}
+
+static void parser_feed(log_parser *p, const char *data, size_t n, const char *tag, line_list *out)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (data[i] == '\n')
+            parser_line(p, tag, out);
+        else if (p->llen < sizeof(p->line) - 1)
+            p->line[p->llen++] = data[i];
+    }
+}
+
+static volatile sig_atomic_t g_helper_stop = 0;
+static void helper_on_term(int sig)
+{
+    (void)sig;
+    g_helper_stop = 1;
+}
+
+static int write_all(int fd, const char *p, size_t n)
+{
+    while (n) {
+        ssize_t w = write(fd, p, n);
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0)
+            return -1;
+        p += w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+/* The helper: never returns. ctl is closed by the parent when the run ends;
+ * results go to res: "R\n" once the log is ready, then the entries. */
+static void log_helper(const char *tag, int ctl, int res)
+{
+    struct sigaction act;
+    memset(&act, 0, sizeof(act));
+    sigemptyset(&act.sa_mask);
+    act.sa_handler = helper_on_term;
+    sigaction(SIGTERM, &act, NULL);
+    act.sa_handler = SIG_IGN;
+    sigaction(SIGINT, &act, NULL);
+    sigaction(SIGQUIT, &act, NULL);
+    sigaction(SIGPIPE, &act, NULL);
+    setpgid(0, 0); /* not in the terminal's group: Ctrl-C is for the agent */
+
+    char pred[128];
+    snprintf(pred, sizeof(pred), "sender == \"Sandbox\" AND eventMessage CONTAINS \"%s\"", tag);
+    int p[2];
+    if (pipe(p) < 0)
+        _exit(1);
+    pid_t lp = fork();
+    if (lp < 0)
+        _exit(1);
+    if (lp == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+        }
+        dup2(p[1], STDOUT_FILENO);
+        close(p[0]);
+        close(p[1]);
+        close(ctl);
+        close(res);
+        char *const argv[] = { "/usr/bin/log", "stream", "--style", "compact", "--predicate", pred, NULL };
+        char *const env[] = { "PATH=/usr/bin:/bin", "LC_ALL=C", NULL };
+        execve(argv[0], argv, env);
+        _exit(127);
+    }
+    close(p[1]);
+    int lfd = p[0];
+
+    static log_parser parser;
+    line_list out = { NULL, 0, 0 };
+    char chunk[65536];
+    int ready = 0, ctl_open = 1;
+    long long started = now_ms(), drain_until = 0;
+    for (;;) {
+        long long now = now_ms();
+        if (!ready && now - started > 2000)
+            break; /* the log never answered */
+        if (g_helper_stop || (drain_until && now >= drain_until))
+            break;
+        struct pollfd fds[2] = { { .fd = lfd, .events = POLLIN }, { .fd = ctl, .events = POLLIN } };
+        int timeout = drain_until ? (int)(drain_until - now) : 500;
+        int r = poll(fds, ctl_open ? 2 : 1, timeout);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r < 0)
+            break;
+        if (r == 0) {
+            if (drain_until)
+                break; /* idle while draining: done */
+            continue;
+        }
+        if (fds[0].revents & (POLLIN | POLLHUP)) {
+            ssize_t n = read(lfd, chunk, sizeof(chunk));
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                break;
+            if (!ready) {
+                ready = 1;
+                if (write_all(res, "R\n", 2) != 0)
+                    break;
+            }
+            parser_feed(&parser, chunk, (size_t)n, tag, &out);
+            if (drain_until)
+                drain_until = now_ms() + 400; /* entries arrive within ~100 ms */
+        }
+        if (ctl_open && (fds[1].revents & (POLLIN | POLLHUP))) {
+            char c;
+            if (read(ctl, &c, 1) <= 0) { /* the run has ended */
+                ctl_open = 0;
+                drain_until = now_ms() + 400;
+            }
+        }
+    }
+    kill(lp, SIGTERM);
+    while (waitpid(lp, NULL, 0) < 0 && errno == EINTR)
+        ;
+    if (!ready)
+        _exit(1);
+    if (parser.llen)
+        parser_line(&parser, tag, &out);
+    parser_end_entry(&parser, tag, &out);
+    for (size_t i = 0; i < out.n; i++) {
+        for (char *c = out.v[i]; *c; c++)
+            if (*c == '\n' || *c == '\r')
+                *c = ' ';
+        if (write_all(res, out.v[i], strlen(out.v[i])) != 0 || write_all(res, "\n", 1) != 0)
+            break;
+    }
+    _exit(0);
+}
+
+void gasket_platform_watch_start(gasket_sandbox *sb)
+{
+    macos_state *st = sb->impl;
+    if (!st || access("/usr/bin/log", X_OK) != 0)
+        return;
+    int ctl[2], res[2];
+    if (pipe(ctl) < 0)
+        return;
+    if (pipe(res) < 0) {
+        close(ctl[0]);
+        close(ctl[1]);
+        return;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(ctl[0]);
+        close(ctl[1]);
+        close(res[0]);
+        close(res[1]);
+        return;
+    }
+    if (pid == 0) {
+        close(ctl[1]);
+        close(res[0]);
+        log_helper(st->tag, ctl[0], res[1]);
+    }
+    close(ctl[0]);
+    close(res[1]);
+    fcntl(ctl[1], F_SETFD, FD_CLOEXEC);
+    fcntl(res[0], F_SETFD, FD_CLOEXEC);
+    st->log_pid = pid;
+    st->ctl_fd = ctl[1];
+    st->log_fd = res[0];
+
+    /* Wait until the helper's log is ready, so the first denials are not
+     * missed (about 10 ms; at most 2 s). */
+    char r[2];
+    size_t got = 0;
+    long long end = now_ms() + 2500;
+    while (got < 2) {
+        long long left = end - now_ms();
+        struct pollfd p = { .fd = st->log_fd, .events = POLLIN };
+        int pr = left > 0 ? poll(&p, 1, (int)left) : 0;
+        if (pr < 0 && errno == EINTR)
+            continue;
+        ssize_t n = pr > 0 ? read(st->log_fd, r + got, 2 - got) : -1;
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        got += (size_t)n;
+    }
+    if (got != 2 || r[0] != 'R')
+        stop_log(st); /* not available (for example, no permission to read the log) */
+}
+
 long gasket_platform_watch_stop(gasket_sandbox *sb, char ***lines)
 {
     macos_state *st = sb->impl;
     *lines = NULL;
     if (!st || st->log_pid <= 0)
         return -1;
+    close(st->ctl_fd); /* the run has ended: the helper drains and reports */
+    st->ctl_fd = -1;
+
     char *buf = NULL;
     size_t len = 0, cap = 0;
-    read_log(st, &buf, &len, &cap, 400, 3000, 0); /* entries arrive within ~100 ms */
-    stop_log(st);
-
-    /* The rule's message (this run's tag) is printed on the line after the
-     * denial, so join each entry's lines before matching. */
-    line_list out = { NULL, 0, 0 };
-    char *entry = NULL;
-    for (char *line = buf; line && *line;) {
-        char *nl = strchr(line, '\n');
-        if (nl)
-            *nl = '\0';
-        if (entry_start(line)) {
-            if (entry)
-                consider(entry, st->tag, &out);
-            free(entry);
-            entry = strdup(line);
-        } else if (entry && line[0]) {
-            entry = append_line(entry, line);
+    long long end = now_ms() + 5000;
+    for (;;) {
+        long long left = end - now_ms();
+        if (left <= 0)
+            break;
+        struct pollfd p = { .fd = st->log_fd, .events = POLLIN };
+        int pr = poll(&p, 1, (int)left);
+        if (pr < 0 && errno == EINTR)
+            continue;
+        if (pr <= 0)
+            break;
+        if (len + 4096 + 1 > cap) {
+            size_t nc = cap ? cap * 2 : 16384;
+            char *nb = nc <= ((size_t)8 << 20) ? realloc(buf, nc) : NULL;
+            if (!nb)
+                break;
+            buf = nb;
+            cap = nc;
         }
-        line = nl ? nl + 1 : NULL;
+        ssize_t n = read(st->log_fd, buf + len, 4096);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        len += (size_t)n;
     }
-    if (entry)
-        consider(entry, st->tag, &out);
-    free(entry);
+    int status = 0;
+    pid_t h = st->log_pid;
+    kill(h, SIGTERM); /* no-op when it has already finished */
+    while (waitpid(h, &status, 0) < 0 && errno == EINTR)
+        ;
+    st->log_pid = -1;
+    close(st->log_fd);
+    st->log_fd = -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        free(buf);
+        return -1;
+    }
+
+    size_t n = 0;
+    char **out = NULL;
+    for (size_t i = 0, start = 0; buf && i < len; i++) {
+        if (buf[i] != '\n')
+            continue;
+        buf[i] = '\0';
+        char **no = realloc(out, (n + 1) * sizeof(char *));
+        if (!no)
+            break;
+        out = no;
+        out[n] = strdup(buf + start);
+        if (out[n])
+            n++;
+        start = i + 1;
+    }
     free(buf);
-    *lines = out.v;
-    return (long)out.n;
+    *lines = out;
+    return (long)n;
 }
 
 int gasket_platform_find_git(char out[PATH_MAX])

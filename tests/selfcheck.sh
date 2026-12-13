@@ -249,6 +249,22 @@ PY
 then pass "5c Refused secret read counted (record and receipt)"
 else fail "5c Refused secret read counted" "record: $LAST"; fi
 
+# 5d (macOS): the refusal is still counted after a burst of 1,500 harmless
+# refusals, which the system log drops if it is not read continuously.
+if [ "$(uname -s)" = Darwin ]; then
+    printf 'outside\n' > "$T/outside.txt"
+    grun run --no-pty -- /bin/sh -c "i=0; while [ \$i -lt 1500 ]; do cat '$T/outside.txt' 2>/dev/null; i=\$((i+1)); done; cat .env 2>/dev/null"
+    LAST=$(ls -t "$WORK"/.gasket/runs/*.jsonl 2>/dev/null | head -1)
+    if [ -n "$LAST" ] && /usr/bin/python3 - "$LAST" <<'PY'
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1])]
+end = [r for r in recs if r["type"] == "run_end"][-1]
+sys.exit(0 if end["violation_count"] == 1 and end["violation_sources"] == "os" else 1)
+PY
+    then pass "5d Refusal counted after a burst of 1,500 harmless refusals"
+    else fail "5d Refusal counted after a burst" "record: $LAST"; fi
+fi
+
 # --- Check 6: valid receipt verifies ----------------------------------------
 RECEIPT="$WORK/gasket_receipt.json"
 grun verify "$RECEIPT"

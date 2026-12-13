@@ -928,13 +928,16 @@ int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_resu
     e |= buf_str(&j, ",\"stderr\":");
     e |= stream_json(&j, &r->err);
     /* The OS log sees refusals the command never prints, and does not count
-     * an agent repeating an error in its own words. Use it when available. */
-    size_t violations = r->os_violations >= 0 ? (size_t)r->os_violations : r->violations;
+     * an agent repeating an error in its own words, so it is used when it
+     * found any. It can still drop entries in a heavy burst, so a log count
+     * of 0 never hides refusals seen in the output. */
+    int use_os = r->os_violations > 0 || (r->os_violations == 0 && r->violations == 0);
+    size_t violations = use_os ? (size_t)r->os_violations : r->violations;
     e |= buf_fmt(&j, ",\"stderr_filtered_lines\":%zu,\"violation_count\":%zu,"
                      "\"violation_sources\":\"%s\","
                      "\"workspace\":{\"mode\":\"%s\",\"pre_manifest_sha256\":\"%s\","
                      "\"post_manifest_sha256\":\"%s\"",
-                 r->filtered, violations, r->os_violations >= 0 ? "os" : "output",
+                 r->filtered, violations, use_os ? "os" : "output",
                  r->git_mode ? "git" : "snapshot",
                  r->pre.manifest_hash, rc == 0 ? post.manifest_hash : "");
     if (r->git_mode)

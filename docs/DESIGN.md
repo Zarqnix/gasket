@@ -54,7 +54,8 @@ allowed.
 `--allow-env`. `TMPDIR` is set to `/private/tmp/`, because the usual location is not writable.
 
 **Refusals in the system log.** Every denial rule carries a marker unique to the run
-(`with message`), and Gasket follows `log stream` for it while the agent runs. It counts refused
+(`with message`). A helper process follows `log stream` for it while the agent runs, because the
+log drops entries when its reader falls behind; Gasket itself stays single-threaded. It counts refused
 secrets and recorder files, writes and outbound network; other refusals are frequent and harmless.
 The policy hash uses a fixed placeholder for the marker, so the same options give the same hash.
 
@@ -98,7 +99,8 @@ and deleted files.
 
 When the system log is not available, and on Linux, Gasket counts refusal messages ("Operation not
 permitted", "Permission denied", "Read-only file system") in the output instead. The record's
-`violation_sources` says which was used. The count is approximate.
+`violation_sources` says which was used. A log count of 0 never hides refusals seen in the output.
+The count is approximate: in a very fast burst the log can still drop an entry.
 
 When Gasket is started from a terminal, it gives the command a pseudo-terminal, so interactive
 agents work normally. Otherwise it uses pipes.

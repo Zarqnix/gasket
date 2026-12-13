@@ -265,6 +265,9 @@ Gasket reduces what an agent can reach. It is not a guarantee against every atta
 - **The blocked-attempt count is approximate.** On macOS, Gasket counts refused secrets, writes
   and network connections from the system log, when your account may read it. Otherwise, and on
   Linux, it counts refusal messages in the output, which agents often keep to themselves.
+- **A killed run leaves the previous receipt in place.** If Gasket itself is force-killed, it cannot
+  write a new receipt, so `gasket_receipt.json` is still the last finished run's. Check its
+  `run_id` and time.
 - **A receipt shows it was not altered after signing.** It does not prove who signed it, and it
   records the command you ran, not each command the agent ran.
 - **Gasket relies on `sandbox-exec` on macOS,** which Apple marks as deprecated.

@@ -62,6 +62,7 @@ fi
 cli_ok=1; cli_why=""
 "$GASKET" --version | grep -q '^gasket [0-9]' || { cli_ok=0; cli_why="--version"; }
 "$GASKET" --help | grep -q 'gasket run' || { cli_ok=0; cli_why="$cli_why --help"; }
+"$GASKET" run --help | grep -q 'gasket run' || { cli_ok=0; cli_why="$cli_why run-help"; }
 "$GASKET" >/dev/null 2>&1;                  [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why no-args"; }
 "$GASKET" bogus >/dev/null 2>&1;            [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why unknown-cmd"; }
 "$GASKET" run >/dev/null 2>&1;              [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why run-no-cmd"; }

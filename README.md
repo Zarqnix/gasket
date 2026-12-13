@@ -170,8 +170,9 @@ uses Landlock with user, mount, PID and network namespaces.
 |---|---|
 | OpenCode 2.5.1 | **Works** on macOS with `--standalone`, for single prompts and the interactive screen |
 | Codex CLI 0.177.4 | **Works** on macOS for single prompts, with `SSL_CERT_FILE` and Codex's own sandbox turned off (see below) |
-| Claude Code 2.1.191 | Starts inside Gasket on macOS and Linux. A live prompt is untested |
-| Gemini CLI 0.73.0, Antigravity CLI 1.5.15 | Start inside Gasket on macOS. A live prompt is untested |
+| Claude Code 2.1.191 | **Works** on macOS for single prompts, with a token from `claude setup-token` (see below) |
+| Gemini CLI 0.73.0 | Starts inside Gasket on macOS. Google no longer accepts personal accounts in Gemini CLI, so a live prompt is untested |
+| Antigravity CLI 1.5.15 | Starts inside Gasket on macOS. A live prompt is untested |
 | Cursor CLI | Not tested |
 
 For Codex CLI, Gasket is the sandbox, so turn off Codex's own, which cannot run inside another
@@ -182,6 +183,18 @@ SSL_CERT_FILE=/private/etc/ssl/cert.pem gasket run --allow-net --allow-path ~/.c
   --allow-read "$(npm root -g)/@openai/codex" \
   -- codex exec --dangerously-bypass-approvals-and-sandbox "your prompt"
 ```
+
+Claude Code normally keeps its sign-in in the macOS Keychain, which Gasket blocks. Create a
+sign-in token once with `claude setup-token`, load it into `CLAUDE_CODE_OAUTH_TOKEN` in your shell
+without saving it to a file, and pass it through:
+
+```sh
+gasket run --allow-net --allow-env CLAUDE_CODE_OAUTH_TOKEN --allow-path ~/.claude \
+  -- claude -p "your prompt" --permission-mode acceptEdits
+```
+
+Claude, and anything it runs, can read the token during the run, so use this only in projects you
+trust. The token is not written to the run record or the receipt.
 
 If an agent was installed with npm, share its program folder with `--allow-read`, not
 `--allow-path`, so the agent cannot change its own program.

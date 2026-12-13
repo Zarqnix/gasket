@@ -90,7 +90,6 @@ out:
 
 int gasket_ec_generate(unsigned char priv[GASKET_EC_PRIV_LEN], unsigned char pub[GASKET_EC_PUB_LEN])
 {
-    /* Not EVP_PKEY_Q_keygen: it fails for EC in OpenSSL 3.0.2 (Ubuntu 22.04). */
     EVP_PKEY *k = NULL;
     EVP_PKEY_CTX *g = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
     if (!g || EVP_PKEY_keygen_init(g) != 1 || EVP_PKEY_CTX_set_group_name(g, "prime256v1") != 1 ||
@@ -98,16 +97,18 @@ int gasket_ec_generate(unsigned char priv[GASKET_EC_PRIV_LEN], unsigned char pub
         k = NULL;
     EVP_PKEY_CTX_free(g);
     BIGNUM *d = NULL;
-    size_t n = 0;
+    unsigned char *enc = NULL;
     int rc = -1;
-    if (k &&
-        EVP_PKEY_get_octet_string_param(k, OSSL_PKEY_PARAM_PUB_KEY, pub, GASKET_EC_PUB_LEN, &n) == 1 &&
-        n == GASKET_EC_PUB_LEN &&
+    /* Not EVP_PKEY_get_octet_string_param: OpenSSL 3.0.2 returns success with
+     * a length of 0 for the public key. */
+    if (k && EVP_PKEY_get1_encoded_public_key(k, &enc) == GASKET_EC_PUB_LEN && enc[0] == 0x04 &&
         EVP_PKEY_get_bn_param(k, OSSL_PKEY_PARAM_PRIV_KEY, &d) == 1 &&
         BN_bn2binpad(d, priv + GASKET_EC_PUB_LEN, 32) == 32) {
+        memcpy(pub, enc, GASKET_EC_PUB_LEN);
         memcpy(priv, pub, GASKET_EC_PUB_LEN);
         rc = 0;
     }
+    OPENSSL_free(enc);
     BN_clear_free(d);
     EVP_PKEY_free(k);
     return rc;

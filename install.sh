@@ -8,7 +8,7 @@
 # checks its SHA-256, and installs it. No sudo unless you choose a system dir.
 #
 # Environment:
-#   GASKET_VERSION       release tag to install (default: latest), e.g. v0.1.0
+#   GASKET_VERSION       release tag to install (default: latest), e.g. v0.1.1
 #   GASKET_INSTALL_DIR   where to put the binary (default: /usr/local/bin if
 #                        writable, otherwise ~/.local/bin)
 

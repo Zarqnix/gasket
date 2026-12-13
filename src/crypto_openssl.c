@@ -90,7 +90,13 @@ out:
 
 int gasket_ec_generate(unsigned char priv[GASKET_EC_PRIV_LEN], unsigned char pub[GASKET_EC_PUB_LEN])
 {
-    EVP_PKEY *k = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "prime256v1");
+    /* Not EVP_PKEY_Q_keygen: it fails for EC in OpenSSL 3.0.2 (Ubuntu 22.04). */
+    EVP_PKEY *k = NULL;
+    EVP_PKEY_CTX *g = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+    if (!g || EVP_PKEY_keygen_init(g) != 1 || EVP_PKEY_CTX_set_group_name(g, "prime256v1") != 1 ||
+        EVP_PKEY_generate(g, &k) != 1)
+        k = NULL;
+    EVP_PKEY_CTX_free(g);
     BIGNUM *d = NULL;
     size_t n = 0;
     int rc = -1;

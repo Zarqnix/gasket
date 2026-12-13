@@ -1,0 +1,11 @@
+{
+  "gasket_receipt": 1,
+  "payload": {"run_id":"20261213T174258Z-c3d9f5d9","gasket_version":"0.1.2","timestamp":"2026-12-13T17:42:58Z","cwd":"/tmp/gasket-fixture","command":["sh","-c","echo fixture > hello.txt"],"command_sha256":"1ea720efdf5870a900fc6b28ef1f10a11e8948418f06828deb9802be5411e22d","policy_sha256":"e7a6e21b2bab4d2578244ab3781dfab537c1319de107cc974dda593487a50739","exit_code":0,"diff_sha256":"d689ef84bd432bd3d1e5d9038bfb4d4d54b4b51d227e6d036f560dc9ce79c482","violation_count":0,"allow_net":false,"allow_env":[],"allow_path":[],"pty":false,"options_sha256":"7e0b2107c13f79e7e7ab1eadc5e4666bf4aba4818f3f595638bb841badc571c3"},
+  "payload_sha256": "c27b593c6e59c436bf8ea14c7de02671d77ed6b5148cfd2e9d806f4c6fe74d58",
+  "signature": {
+    "algorithm": "ECDSA-P256-SHA256",
+    "key_id": "7f3628f1060d5120",
+    "public_key": "BMP/mpoZdd2ZECJH7t+0/1WjXv1dZTWTgFYCclDLArXBMYwgGJ4fyg6HhBXx/eGnCkZfEMXRLohFZMNLRCqbGF4=",
+    "value": "MEUCID84EgEtJbu01pbmZzAzQxRJv1kx1lWl+rH5iveU6F11AiEAkCv2SJ1JyXK+lIGFUqD/dTeDfBp8oyfxHwF9XzNJvKo="
+  }
+}

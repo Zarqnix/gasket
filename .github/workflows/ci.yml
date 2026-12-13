@@ -6,6 +6,8 @@
 #   sanitizers      AddressSanitizer + UndefinedBehaviorSanitizer build, then the same checks.
 #   linux           the same on Ubuntu (x86_64 and arm64), with Gasket's AppArmor profile
 #                   installed, as Ubuntu 23.10+ requires for unprivileged user namespaces.
+#   receipts        every receipt made by the jobs above, and every fixture in tests/fixtures,
+#                   must verify on macOS and Linux with no signing key present.
 #
 # tests/selfcheck.sh rebuilds with `make clean && make`. Variable definitions in MAKEFLAGS
 # act like command-line overrides, so that rebuild also uses the flags set here.
@@ -38,6 +40,14 @@ jobs:
         run: make clean && make
       - name: Self-check (release mode, all checks must PASS)
         run: tests/selfcheck.sh --release
+      - name: Make a receipt for the cross-platform check
+        run: |
+          mkdir -p "$RUNNER_TEMP/receipt" && cd "$RUNNER_TEMP/receipt"
+          "$GITHUB_WORKSPACE/gasket" run --no-pty -- sh -c 'echo cross > hello.txt'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receipt-macos
+          path: ${{ runner.temp }}/receipt/gasket_receipt.json
       - name: Torture tests (scripted)
         run: tests/torture.sh
       - name: Universal release build
@@ -108,6 +118,14 @@ jobs:
           /usr/local/bin/gasket verify gasket_receipt.json
       - name: Allow user namespaces for the build-folder binary used by the tests
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Make a receipt for the cross-platform check
+        run: |
+          mkdir -p "$RUNNER_TEMP/receipt" && cd "$RUNNER_TEMP/receipt"
+          "$GITHUB_WORKSPACE/gasket" run --no-pty -- sh -c 'echo cross > hello.txt'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: receipt-linux-${{ matrix.runner }}
+          path: ${{ runner.temp }}/receipt/gasket_receipt.json
       - name: Self-check (release mode, all checks must PASS)
         run: tests/selfcheck.sh --release
         env:
@@ -124,3 +142,36 @@ jobs:
         run: tests/selfcheck.sh --release
       - name: Release build
         run: make release
+
+  receipts:
+    name: Receipts from every platform verify on ${{ matrix.runner }}
+    needs: [build-and-test, linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-24.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: |
+          if [ "$(uname)" = Linux ]; then sudo apt-get update -q && sudo apt-get install -y -q clang libssl-dev; fi
+          make clean && make CFLAGS="-std=c11 -Wall -Wextra -Werror -O2"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: receipt-*
+          path: receipts
+      - name: Every receipt verifies with no signing key on this machine; a changed one does not
+        run: |
+          export HOME="$(mktemp -d)"
+          n=0
+          for r in receipts/*/gasket_receipt.json tests/fixtures/receipt-*.json; do
+            echo "== $r"
+            ./gasket verify "$r"
+            sed 's/"exit_code":0/"exit_code":1/' "$r" > tampered.json
+            cmp -s "$r" tampered.json && { echo "could not tamper with $r"; exit 1; }
+            if ./gasket verify tampered.json; then echo "tampered copy of $r verified"; exit 1; fi
+            n=$((n + 1))
+          done
+          [ "$n" -ge 6 ] || { echo "expected at least 6 receipts, found $n"; exit 1; }

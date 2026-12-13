@@ -140,6 +140,17 @@ static int parse_run(int argc, char **argv, gasket_run_opts *opts)
 
 static int cmd_run(int argc, char **argv)
 {
+    /* `gasket run --help` before `--` prints usage instead of failing. */
+    for (int i = 1; i < argc && strcmp(argv[i], "--") != 0; i++) {
+        if (strcmp(argv[i], "--allow-path") == 0 || strcmp(argv[i], "--allow-env") == 0) {
+            i++; /* skip the option's value */
+            continue;
+        }
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            print_usage(stdout);
+            return GASKET_EXIT_OK;
+        }
+    }
     gasket_run_opts opts;
     int rc = parse_run(argc, argv, &opts);
     if (rc != GASKET_EXIT_OK)

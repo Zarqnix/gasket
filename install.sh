@@ -44,8 +44,8 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/gasket-install.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 say "downloading $ASSET ($VERSION) from github.com/$REPO"
-curl -fsSL -o "$TMP/$ASSET" "$BASE/$ASSET" || die "download failed: $BASE/$ASSET"
-curl -fsSL -o "$TMP/$ASSET.sha256" "$BASE/$ASSET.sha256" || die "download failed: $BASE/$ASSET.sha256"
+curl -fsSL --connect-timeout 10 --retry 3 --retry-connrefused -o "$TMP/$ASSET" "$BASE/$ASSET" || die "download failed: $BASE/$ASSET"
+curl -fsSL --connect-timeout 10 --retry 3 --retry-connrefused -o "$TMP/$ASSET.sha256" "$BASE/$ASSET.sha256" || die "download failed: $BASE/$ASSET.sha256"
 
 say "verifying SHA-256"
 EXPECTED=$(awk '{print $1}' "$TMP/$ASSET.sha256")

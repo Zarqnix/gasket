@@ -144,8 +144,22 @@ framework, so it does not build or run on Linux or Windows.
 | Agent | Status in v0.1.0 |
 |---|---|
 | OpenCode 2.5.1 | **Works** with `--standalone`, for single prompts and the interactive screen |
-| Claude Code 2.1.191 | Starts inside Gasket. A live prompt is untested. It needs `ANTHROPIC_API_KEY` passed with `--allow-env`, because Gasket blocks the Keychain |
-| Cursor, Gemini CLI, Codex CLI | Not tested |
+| Claude Code 2.1.191 | **Works** for single prompts, with a token from `claude setup-token` (see below). Interactive sessions are untested |
+| Codex CLI 0.177.4 | Stops at startup in v0.1.0. A fix is planned for the next release |
+| Gemini CLI 0.73.0 | Google no longer accepts personal accounts in Gemini CLI, so it is untested |
+| Cursor, Antigravity CLI | Not tested |
+
+Claude Code normally keeps its sign-in in the macOS Keychain, which Gasket blocks. Create a
+sign-in token once with `claude setup-token`, load it into `CLAUDE_CODE_OAUTH_TOKEN` in your shell
+without saving it to a file, and pass it through:
+
+```sh
+gasket run --no-pty --allow-net --allow-env CLAUDE_CODE_OAUTH_TOKEN --allow-path ~/.claude \
+  -- claude -p "your prompt" --permission-mode acceptEdits
+```
+
+Claude, and anything it runs, can read the token during the run, so use this only in projects you
+trust. The token is not written to the run record or the receipt.
 
 ## Command reference
 

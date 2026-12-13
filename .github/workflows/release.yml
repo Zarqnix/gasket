@@ -1,0 +1,40 @@
+# Gasket release — Copyright 2026 Zarqnix Private Limited — SPDX-License-Identifier: Apache-2.0
+#
+# Runs when a version tag (v*) is pushed. Builds the universal macOS binary, runs the mandatory
+# self-check, checks that the binary reports the tag's version, and publishes the archive and its
+# SHA-256 as a GitHub release. Release notes come from .github/release-notes/<tag>.md.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, check and publish
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and self-check
+        run: make clean && make && tests/selfcheck.sh --release
+      - name: Universal release build
+        run: make release
+      - name: Check the version matches the tag
+        run: |
+          want="gasket ${GITHUB_REF_NAME#v}"
+          got="$(dist/gasket --version)"
+          echo "tag: $want, binary: $got"
+          [ "$got" = "$want" ]
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/gasket-macos-universal.tar.gz dist/gasket-macos-universal.tar.gz.sha256 \
+            --title "Gasket $GITHUB_REF_NAME" \
+            --notes-file ".github/release-notes/$GITHUB_REF_NAME.md" \
+            --latest

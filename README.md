@@ -61,7 +61,7 @@ checks its SHA-256 and installs to `/usr/local/bin` if that is writable, otherwi
 `~/.local/bin`. It does not use sudo. Set `GASKET_INSTALL_DIR` to choose another folder.
 
 > [!NOTE]
-> Use the command above rather than downloading the archive in a browser. v0.1.0 is not signed
+> Use the command above rather than downloading the archive in a browser. v0.1.2 is not signed
 > or notarized by Apple, so macOS stops a browser-downloaded copy from running.
 
 ### Linux
@@ -156,7 +156,7 @@ gasket verify gasket_receipt.json
 
 ## Platform and agent support
 
-| Platform | Status in v0.1.0 |
+| Platform | Status in v0.1.2 |
 |---|---|
 | macOS, Apple silicon | **Supported.** Tested on macOS 27.2.1 |
 | macOS, Intel | Included in the universal binary, but not yet run on an Intel Mac |
@@ -166,7 +166,7 @@ gasket verify gasket_receipt.json
 The macOS binary targets macOS 13 and later and uses Apple's Seatbelt sandbox. The Linux binary
 uses Landlock with user, mount, PID and network namespaces.
 
-| Agent | Status in v0.1.0 |
+| Agent | Status in v0.1.2 |
 |---|---|
 | OpenCode 2.5.1 | **Works** on macOS with `--standalone`, for single prompts and the interactive screen |
 | Codex CLI 0.177.4 | **Works** on macOS for single prompts, with `SSL_CERT_FILE` and Codex's own sandbox turned off (see below) |

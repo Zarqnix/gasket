@@ -1,13 +1,20 @@
 # Gasket release — Copyright 2026 Zarqnix Private Limited — SPDX-License-Identifier: Apache-2.0
 #
-# Runs when a version tag (v*) is pushed. Builds the universal macOS binary, runs the mandatory
+# Runs when a version tag (v*) is pushed, or when a release is published on GitHub (a release
+# created in the website as a pre-release creates its tag). Builds the universal macOS binary, runs the mandatory
 # self-check, checks that the binary reports the tag's version, and publishes the archive and its
-# SHA-256 as a GitHub release. Release notes come from .github/release-notes/<tag>.md.
+# SHA-256 as a GitHub release, marked latest only once its files are attached. Release notes come
+# from .github/release-notes/<tag>.md.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  release:
+    types: [published]
+
+concurrency:
+  group: release-${{ github.ref_name }}
 
 permissions:
   contents: write
@@ -33,8 +40,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            dist/gasket-macos-universal.tar.gz dist/gasket-macos-universal.tar.gz.sha256 \
-            --title "Gasket $GITHUB_REF_NAME" \
-            --notes-file ".github/release-notes/$GITHUB_REF_NAME.md" \
-            --latest
+          tag="$GITHUB_REF_NAME"
+          files="dist/gasket-macos-universal.tar.gz dist/gasket-macos-universal.tar.gz.sha256"
+          notes=".github/release-notes/$tag.md"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" $files --clobber
+            gh release edit "$tag" --title "Gasket $tag" --notes-file "$notes" --prerelease=false --latest
+          else
+            gh release create "$tag" $files --title "Gasket $tag" --notes-file "$notes" --latest
+          fi

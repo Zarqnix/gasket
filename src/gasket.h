@@ -32,6 +32,8 @@ typedef struct {
     int allow_net;                               /* --allow-net */
     char *allow_path[GASKET_MAX_ALLOW_PATH];     /* --allow-path DIR (resolved, repeatable) */
     size_t allow_path_count;
+    char *allow_read[GASKET_MAX_ALLOW_PATH];     /* --allow-read DIR (resolved, read-only) */
+    size_t allow_read_count;
     int pty;                                     /* 1 --pty, 0 --no-pty, -1 auto */
     char *const *argv;                           /* command after `--`, NULL-terminated */
     int argc;
@@ -44,7 +46,7 @@ int gasket_env_is_sensitive(const char *name, size_t len);
 /* What a finished run produced; feeds the signed receipt. */
 typedef struct {
     char run_id[64];
-    char record_path[1024];
+    char record_path[PATH_MAX + 128];
     char policy_sha256[65];   /* active Seatbelt policy incl. parameters */
     char command_sha256[65];  /* argv, NUL-separated */
     char diff_sha256[65];     /* canonical workspace change list */
@@ -62,6 +64,8 @@ void gasket_recorder_pump(gasket_recorder *r, int out_fd, int err_fd);
 int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_result **result);
 void gasket_recorder_free(gasket_recorder *r);
 void gasket_recorder_pump_pty(gasket_recorder *r, int master_fd);
+/* Refusals taken from the operating system's own log (see platform.h). */
+void gasket_recorder_os_violations(gasket_recorder *r, char *const *lines, size_t n);
 extern volatile sig_atomic_t gasket_winch_pending;
 void gasket_sha256_hex(const void *data, size_t len, char out[65]);
 void gasket_options_sha256(const gasket_run_opts *opts, int pty, char out[65]);

@@ -364,6 +364,14 @@ int gasket_receipt_write(const char *project, const gasket_run_opts *opts,
             e |= jraw(&p, &plen, &pcap, ",");
         e |= jstr(&p, &plen, &pcap, opts->allow_path[i]);
     }
+    if (opts->allow_read_count) { /* only when used: older receipts keep their layout */
+        e |= jraw(&p, &plen, &pcap, "],\"allow_read\":[");
+        for (size_t i = 0; i < opts->allow_read_count; i++) {
+            if (i)
+                e |= jraw(&p, &plen, &pcap, ",");
+            e |= jstr(&p, &plen, &pcap, opts->allow_read[i]);
+        }
+    }
     e |= jraw(&p, &plen, &pcap, res->pty ? "],\"pty\":true,\"options_sha256\":"
                                           : "],\"pty\":false,\"options_sha256\":");
     e |= jstr(&p, &plen, &pcap, res->options_sha256);

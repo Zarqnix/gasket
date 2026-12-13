@@ -491,7 +491,7 @@ typedef struct {
 struct gasket_recorder {
     int fd;                     /* .jsonl file */
     char run_id[64];
-    char path[PATH_MAX];
+    char path[PATH_MAX + 128];
     char project[PATH_MAX];
     int git_mode;
     int pty;
@@ -501,6 +501,7 @@ struct gasket_recorder {
     char errline[LINE_MAX_BUF]; /* pending partial stderr line */
     size_t errline_len;
     size_t violations;
+    long os_violations; /* -1: the OS log was not available */
     size_t filtered;
     gasket_run_result result;
 };
@@ -566,13 +567,8 @@ static int contains_ci(const char *hay, size_t n, const char *needle)
     return 0;
 }
 
-static void rec_violation(gasket_recorder *r, const char *line, size_t n, const char *source)
+static void write_violation(gasket_recorder *r, const char *line, size_t n, const char *source)
 {
-    if (!(contains_ci(line, n, "Operation not permitted") || contains_ci(line, n, "deny(")))
-        return;
-    r->violations++;
-    if (r->violations > MAX_VIOLATIONS)
-        return;
     while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
         n--;
     buf_t j = {0};
@@ -583,6 +579,27 @@ static void rec_violation(gasket_recorder *r, const char *line, size_t n, const 
         json_str_n(&j, line, n) == 0 && buf_str(&j, "}") == 0)
         rec_write_line(r, &j);
     buf_free(&j);
+}
+
+/* A refusal as the command reports it. macOS says "Operation not permitted";
+ * Linux (Landlock) says "Permission denied", or "Read-only file system" for
+ * the recorder's own files. */
+static void rec_violation(gasket_recorder *r, const char *line, size_t n, const char *source)
+{
+    if (!(contains_ci(line, n, "Operation not permitted") || contains_ci(line, n, "deny(") ||
+          contains_ci(line, n, "Permission denied") || contains_ci(line, n, "Read-only file system")))
+        return;
+    r->violations++;
+    if (r->violations > MAX_VIOLATIONS)
+        return;
+    write_violation(r, line, n, source);
+}
+
+void gasket_recorder_os_violations(gasket_recorder *r, char *const *lines, size_t n)
+{
+    r->os_violations = (long)n;
+    for (size_t i = 0; i < n && i < MAX_VIOLATIONS; i++)
+        write_violation(r, lines[i], strlen(lines[i]), "os");
 }
 
 /* Process one complete stderr line (including '\n' if present). */
@@ -633,6 +650,7 @@ gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *
     if (!r)
         return NULL;
     r->fd = -1;
+    r->os_violations = -1;
     snprintf(r->project, sizeof(r->project), "%s", project);
     stream_init(&r->out);
     stream_init(&r->err);
@@ -710,6 +728,14 @@ gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *
             rc |= buf_str(&j, ",");
         rc |= json_str(&j, opts->allow_path[i]);
     }
+    if (opts->allow_read_count) {
+        rc |= buf_str(&j, "],\"allow_read\":[");
+        for (size_t i = 0; i < opts->allow_read_count; i++) {
+            if (i)
+                rc |= buf_str(&j, ",");
+            rc |= json_str(&j, opts->allow_read[i]);
+        }
+    }
     rc |= buf_fmt(&j, "],\"pty\":%s,\"options_sha256\":\"%s\"", opts->pty == 1 ? "true" : "false",
                   r->result.options_sha256);
     rc |= buf_fmt(&j, ",\"env_stripped\":%zu,\"policy_sha256\":\"%s\","
@@ -784,6 +810,11 @@ void gasket_options_sha256(const gasket_run_opts *opts, int pty, char out[65])
     for (size_t i = 0; i < opts->allow_path_count; i++) {
         gasket_sha256_update(&ctx, "allow_path=", 11);
         gasket_sha256_update(&ctx, opts->allow_path[i], strlen(opts->allow_path[i]));
+        gasket_sha256_update(&ctx, "\n", 1);
+    }
+    for (size_t i = 0; i < opts->allow_read_count; i++) { /* absent: same hash as before */
+        gasket_sha256_update(&ctx, "allow_read=", 11);
+        gasket_sha256_update(&ctx, opts->allow_read[i], strlen(opts->allow_read[i]));
         gasket_sha256_update(&ctx, "\n", 1);
     }
     gasket_sha256_update(&ctx, pty ? "pty=1\n" : "pty=0\n", 6);
@@ -896,10 +927,17 @@ int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_resu
     e |= stream_json(&j, &r->out);
     e |= buf_str(&j, ",\"stderr\":");
     e |= stream_json(&j, &r->err);
+    /* The OS log sees refusals the command never prints; the output sees
+     * refusals the log filter leaves out. Report the larger count. */
+    size_t violations = r->violations;
+    if (r->os_violations > 0 && (size_t)r->os_violations > violations)
+        violations = (size_t)r->os_violations;
     e |= buf_fmt(&j, ",\"stderr_filtered_lines\":%zu,\"violation_count\":%zu,"
+                     "\"violation_sources\":\"%s\","
                      "\"workspace\":{\"mode\":\"%s\",\"pre_manifest_sha256\":\"%s\","
                      "\"post_manifest_sha256\":\"%s\"",
-                 r->filtered, r->violations, r->git_mode ? "git" : "snapshot",
+                 r->filtered, violations, r->os_violations >= 0 ? "os+output" : "output",
+                 r->git_mode ? "git" : "snapshot",
                  r->pre.manifest_hash, rc == 0 ? post.manifest_hash : "");
     if (r->git_mode)
         e |= buf_fmt(&j, ",\"pre_git_diff_sha256\":\"%s\",\"post_git_diff_sha256\":\"%s\"",
@@ -932,7 +970,7 @@ int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_resu
     buf_free(&changes);
 
     r->result.exit_code = exit_code;
-    r->result.violation_count = r->violations;
+    r->result.violation_count = violations;
     snprintf(r->result.diff_sha256, sizeof(r->result.diff_sha256), "%s", diff_hash);
     snprintf(r->result.run_id, sizeof(r->result.run_id), "%s", r->run_id);
     snprintf(r->result.record_path, sizeof(r->result.record_path), "%s", r->path);

@@ -40,6 +40,13 @@ void gasket_platform_exec(gasket_sandbox *sb, char *const argv[], char *const en
 /* In the parent, after the run: remove temporary files. */
 void gasket_platform_cleanup(gasket_sandbox *sb);
 
+/* Watch the operating system's own log of refusals for this run. Start
+ * before the command, stop after it ends. Stop returns the number of
+ * refusals and sets *lines (free each and the array), or returns -1 when the
+ * log is not available. */
+void gasket_platform_watch_start(gasket_sandbox *sb);
+long gasket_platform_watch_stop(gasket_sandbox *sb, char ***lines);
+
 /* A trusted git binary (PATH is not used: it may lead into the project). */
 int gasket_platform_find_git(char out[PATH_MAX]);
 

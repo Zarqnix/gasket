@@ -297,6 +297,8 @@ int gasket_platform_prepare(gasket_sandbox *sb, char *policy, size_t cap)
     e |= append(policy, cap, &len, "write %s (temporary)\n", st->private_tmp ? "/tmp" : st->run_dir);
     for (size_t i = 0; i < sb->opts->allow_path_count; i++)
         e |= append(policy, cap, &len, "write %s (--allow-path)\n", sb->opts->allow_path[i]);
+    for (size_t i = 0; i < sb->opts->allow_read_count; i++)
+        e |= append(policy, cap, &len, "read %s (--allow-read)\n", sb->opts->allow_read[i]);
     e |= append(policy, cap, &len, "deny %s\n", sb->home_ssh);
     e |= append(policy, cap, &len, "deny %s\n", sb->home_aws);
     e |= append(policy, cap, &len, "deny %s\n", sb->home_gasket);
@@ -314,18 +316,27 @@ int gasket_platform_prepare(gasket_sandbox *sb, char *policy, size_t cap)
     return 0;
 }
 
+static int remove_cb(const char *path, const struct stat *st, int type, struct FTW *ftw)
+{
+    (void)st;
+    (void)ftw;
+    if (type == FTW_DP)
+        rmdir(path);
+    else
+        unlink(path);
+    return 0;
+}
+
 void gasket_platform_cleanup(gasket_sandbox *sb)
 {
     linux_state *st = sb->impl;
     if (!st || !st->run_dir[0])
         return;
-    /* The run folder may hold files the command left behind when it was the
-     * temporary folder; remove what is directly in it. */
-    if (st->blocked_dir[0])
-        rmdir(st->blocked_dir);
-    if (st->blocked_file[0])
-        unlink(st->blocked_file);
-    rmdir(st->run_dir);
+    /* Every process of the run has ended (they die with the PID namespace),
+     * so nothing can change the folder while it is removed. Links are
+     * removed, never followed. */
+    chmod(st->blocked_dir, 0700);
+    nftw(st->run_dir, remove_cb, 16, FTW_DEPTH | FTW_PHYS | FTW_MOUNT);
     st->run_dir[0] = '\0';
 }
 
@@ -443,6 +454,8 @@ static void setup_mounts(gasket_sandbox *sb, linux_state *st)
     cover_env_files(sb->project);
     for (size_t i = 0; i < sb->opts->allow_path_count; i++)
         cover_env_files(sb->opts->allow_path[i]);
+    for (size_t i = 0; i < sb->opts->allow_read_count; i++)
+        cover_env_files(sb->opts->allow_read[i]);
     cover(sb->home_ssh, 1);
     cover(sb->home_aws, 1);
     cover(sb->home_gasket, 1);
@@ -504,6 +517,8 @@ static void apply_landlock(gasket_sandbox *sb, linux_state *st)
     e |= ll_allow(rs, abi, st->private_tmp ? "/tmp" : st->run_dir, all);
     for (size_t i = 0; i < sb->opts->allow_path_count; i++)
         e |= ll_allow(rs, abi, sb->opts->allow_path[i], all);
+    for (size_t i = 0; i < sb->opts->allow_read_count; i++)
+        e |= ll_allow(rs, abi, sb->opts->allow_read[i], LL_READ);
     if (e)
         die("landlock_add_rule");
     drop_privileges();
@@ -596,6 +611,20 @@ void gasket_platform_exec(gasket_sandbox *sb, char *const argv[], char *const en
     _exit(errno == ENOENT ? 127 : 126);
 }
 
+/* Landlock's audit records go to the kernel audit log, which needs root to
+ * read, so the refusal count comes from the command's output only. */
+void gasket_platform_watch_start(gasket_sandbox *sb)
+{
+    (void)sb;
+}
+
+long gasket_platform_watch_stop(gasket_sandbox *sb, char ***lines)
+{
+    (void)sb;
+    *lines = NULL;
+    return -1;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Git                                                                       */
 /* ------------------------------------------------------------------------ */
@@ -623,7 +652,7 @@ void gasket_platform_exec_git(const char *project, char *const argv[], char *con
      * core.fsmonitor, filter or hook cannot start a program. */
     static const char *const ro[] = {
         "/usr/share", "/etc/ld.so.cache", "/etc/passwd", "/etc/group", "/etc/nsswitch.conf",
-        "/etc/localtime", "/dev/null", NULL
+        "/etc/localtime", NULL
     };
     static const char *const exec_dirs[] = { "/usr/lib", "/lib", "/lib64", "/usr/lib64",
                                              "/usr/libexec", NULL };
@@ -632,6 +661,7 @@ void gasket_platform_exec_git(const char *project, char *const argv[], char *con
         e |= ll_allow(rs, abi, ro[i], LL_FS_READ_FILE | LL_FS_READ_DIR);
     for (size_t i = 0; exec_dirs[i]; i++)
         e |= ll_allow(rs, abi, exec_dirs[i], LL_READ);
+    e |= ll_allow(rs, abi, "/dev/null", LL_FS_READ_FILE | LL_FS_WRITE_FILE);
     e |= ll_allow(rs, abi, argv[0], LL_FS_EXECUTE | LL_FS_READ_FILE);
     e |= ll_allow(rs, abi, project, LL_FS_READ_FILE | LL_FS_READ_DIR);
     /* The project may be a subfolder of a repository: also read that

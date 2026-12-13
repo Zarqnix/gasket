@@ -1,9 +1,11 @@
 # Gasket CI — Copyright 2026 Zarqnix Private Limited — SPDX-License-Identifier: Apache-2.0
 #
-# Runs on every pull request and every push to main. Both jobs must pass before a change merges.
+# Runs on every pull request and every push to main. Every job must pass before a change merges.
 #   build-and-test  release flags plus -Werror, then the mandatory self-check and the scripted
 #                   torture tests (synthetic fixtures only; never the --agents mode).
 #   sanitizers      AddressSanitizer + UndefinedBehaviorSanitizer build, then the same checks.
+#   linux           the same on Ubuntu (x86_64 and arm64), with Gasket's AppArmor profile
+#                   installed, as Ubuntu 23.10+ requires for unprivileged user namespaces.
 #
 # tests/selfcheck.sh rebuilds with `make clean && make`. Variable definitions in MAKEFLAGS
 # act like command-line overrides, so that rebuild also uses the flags set here.
@@ -59,3 +61,56 @@ jobs:
         run: tests/selfcheck.sh --release
       - name: Torture tests under sanitizers
         run: tests/torture.sh
+
+  linux:
+    name: Linux ${{ matrix.arch }}, -Werror and sanitizers, self-check, torture tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q clang libssl-dev apparmor-utils
+          clang --version && uname -r && openssl version
+      - name: Landlock and user namespaces
+        run: |
+          cat /sys/kernel/security/lsm; echo
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+      - name: Build (-Werror)
+        run: make clean && make CFLAGS="-std=c11 -Wall -Wextra -Werror -O2"
+      - name: AppArmor profile lets /usr/local/bin/gasket create its sandbox
+        run: |
+          sudo install -m 0755 gasket /usr/local/bin/gasket
+          sudo install -m 0644 packaging/apparmor/gasket /etc/apparmor.d/gasket
+          sudo apparmor_parser -r /etc/apparmor.d/gasket
+          mkdir -p "$HOME/aa-check" && cd "$HOME/aa-check"
+          echo 'API_KEY=not-a-real-secret' > .env
+          if /usr/local/bin/gasket run --no-pty -- cat .env; then exit 1; fi
+          /usr/local/bin/gasket run --no-pty -- sh -c 'echo ok > hello.txt' && grep -q ok hello.txt
+          /usr/local/bin/gasket verify gasket_receipt.json
+      - name: Allow user namespaces for the build-folder binary used by the tests
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Self-check (release mode, all checks must PASS)
+        run: tests/selfcheck.sh --release
+        env:
+          MAKEFLAGS: CFLAGS=-std=c11\ -Wall\ -Wextra\ -Werror\ -O2
+      - name: Torture tests (scripted)
+        run: tests/torture.sh
+      - name: Self-check under sanitizers
+        env:
+          MAKEFLAGS: >-
+            CFLAGS=-std=c11\ -Wall\ -Wextra\ -Werror\ -O1\ -g\ -fno-omit-frame-pointer\ -fsanitize=address,undefined\ -fno-sanitize-recover=all
+            LDFLAGS=-fsanitize=address,undefined
+          ASAN_OPTIONS: halt_on_error=1:abort_on_error=1:detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: tests/selfcheck.sh --release
+      - name: Release build
+        run: make release

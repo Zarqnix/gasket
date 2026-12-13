@@ -4,8 +4,9 @@
 #
 #   curl -fsSL https://zarqnix.com/gasket/install.sh | sh
 #
-# Downloads the universal macOS binary from the Zarqnix/gasket GitHub release,
-# checks its SHA-256, and installs it. No sudo unless you choose a system dir.
+# Downloads the Gasket binary for this system (universal macOS, or Linux
+# x86_64 / arm64) from the Zarqnix/gasket GitHub release, checks its SHA-256,
+# and installs it. No sudo unless you choose a system dir.
 #
 # Environment:
 #   GASKET_VERSION       release tag to install (default: latest), e.g. v0.1.0
@@ -15,16 +16,33 @@
 set -eu
 
 REPO="Zarqnix/gasket"
-ASSET="gasket-macos-universal.tar.gz"
 VERSION="${GASKET_VERSION:-latest}"
 
 say() { printf 'gasket-install: %s\n' "$1"; }
 die() { printf 'gasket-install: error: %s\n' "$1" >&2; exit 1; }
 
-[ "$(uname -s)" = "Darwin" ] || die "Gasket v0.1 supports macOS only."
 command -v curl >/dev/null 2>&1 || die "curl is required."
-command -v shasum >/dev/null 2>&1 || die "shasum is required."
-[ -x /usr/bin/sandbox-exec ] || die "/usr/bin/sandbox-exec not found; Gasket needs macOS Seatbelt."
+case "$(uname -s)" in
+    Darwin)
+        ASSET="gasket-macos-universal.tar.gz"
+        [ -x /usr/bin/sandbox-exec ] || die "/usr/bin/sandbox-exec not found; Gasket needs macOS Seatbelt."
+        ;;
+    Linux)
+        case "$(uname -m)" in
+            x86_64 | amd64) ASSET="gasket-linux-x86_64.tar.gz" ;;
+            aarch64 | arm64) ASSET="gasket-linux-aarch64.tar.gz" ;;
+            *) die "no Gasket build for $(uname -m) Linux." ;;
+        esac
+        ;;
+    *) die "Gasket supports macOS and Linux. On Windows, use WSL2." ;;
+esac
+if command -v shasum >/dev/null 2>&1; then
+    sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+elif command -v sha256sum >/dev/null 2>&1; then
+    sha256() { sha256sum "$1" | awk '{print $1}'; }
+else
+    die "shasum or sha256sum is required."
+fi
 
 if [ "$VERSION" = "latest" ]; then
     BASE="https://github.com/$REPO/releases/latest/download"
@@ -49,7 +67,7 @@ curl -fsSL -o "$TMP/$ASSET.sha256" "$BASE/$ASSET.sha256" || die "download failed
 
 say "verifying SHA-256"
 EXPECTED=$(awk '{print $1}' "$TMP/$ASSET.sha256")
-ACTUAL=$(shasum -a 256 "$TMP/$ASSET" | awk '{print $1}')
+ACTUAL=$(sha256 "$TMP/$ASSET")
 [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ] || die "checksum mismatch (expected $EXPECTED, got $ACTUAL)"
 
 tar -xzf "$TMP/$ASSET" -C "$TMP" || die "cannot unpack $ASSET"
@@ -63,4 +81,8 @@ case ":$PATH:" in
     *":$DEST:"*) ;;
     *) say "add $DEST to your PATH, e.g.: echo 'export PATH=\"$DEST:\$PATH\"' >> ~/.zshrc" ;;
 esac
+if [ "$(uname -s)" = Linux ] && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+    say "this system restricts user namespaces (Ubuntu 23.10+). Install Gasket's AppArmor profile:"
+    say "  https://github.com/$REPO#linux"
+fi
 say "next steps: https://github.com/$REPO#quickstart"

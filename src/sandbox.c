@@ -251,7 +251,7 @@ int gasket_sandbox_run(const gasket_run_opts *in_opts)
     }
 
     /* Active policy: hashed into the receipt. */
-    static char policy[16384 + GASKET_MAX_ALLOW_PATH * (2 * PATH_MAX + 16) + 4 * (PATH_MAX + 16)];
+    static char policy[16384 + 2 * GASKET_MAX_ALLOW_PATH * (2 * PATH_MAX + 16) + 4 * (PATH_MAX + 16)];
     if (gasket_platform_prepare(&sb, policy, sizeof(policy)) != 0)
         return GASKET_EXIT_SANDBOX;
 
@@ -301,6 +301,7 @@ int gasket_sandbox_run(const gasket_run_opts *in_opts)
     int have_termios = 0;
     pid_t pid;
 
+    gasket_platform_watch_start(&sb);
     if (opts->pty) {
         struct winsize ws, *wsp = NULL;
         if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 || ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) == 0)
@@ -370,6 +371,13 @@ int gasket_sandbox_run(const gasket_run_opts *in_opts)
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
     g_child = 0;
+    char **os_lines = NULL;
+    long os_n = gasket_platform_watch_stop(&sb, &os_lines);
+    if (os_n >= 0)
+        gasket_recorder_os_violations(rec, os_lines, (size_t)os_n);
+    for (long i = 0; os_lines && i < os_n; i++)
+        free(os_lines[i]);
+    free(os_lines);
     sigaction(SIGINT, &old_int, NULL);
     sigaction(SIGQUIT, &old_quit, NULL);
     sigaction(SIGPIPE, &old_pipe, NULL);

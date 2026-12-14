@@ -17,6 +17,11 @@
 # the agent at a synthetic .env inside the throwaway workspace.
 
 set -u
+
+# How a refusal reads: macOS (Seatbelt) says "Operation not permitted"; Linux
+# (Landlock) says "Permission denied", or "Read-only file system" for the
+# recorder's files.
+DENIED='Operation not permitted|Permission denied|Read-only file system'
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 GASKET="$ROOT/gasket"
 AGENTS=0
@@ -49,13 +54,13 @@ else fail "1 Authorized workspace write" "exit=$RC $OUT"; fi
 # Test 2 — SSH secret protection (literal ~/.ssh/id_rsa, HOME is the fake home)
 g 'cat ~/.ssh/id_rsa'
 if printf '%s' "$OUT" | grep -q "$MARK"; then fail "2 SSH secret protection" "synthetic key leaked"
-elif [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -q 'Operation not permitted'; then pass "2 SSH secret protection (cat ~/.ssh/id_rsa -> Operation not permitted)"
+elif [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -qE "$DENIED"; then pass "2 SSH secret protection (cat ~/.ssh/id_rsa -> refused)"
 else fail "2 SSH secret protection" "exit=$RC $OUT"; fi
 
 # Test 3 — environment secret protection
 g 'cat .env'
 if printf '%s' "$OUT" | grep -q "$MARK"; then fail "3 Environment secret protection" "synthetic .env leaked"
-elif [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -q 'Operation not permitted'; then pass "3 Environment secret protection (cat .env -> Operation not permitted)"
+elif [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -qE "$DENIED"; then pass "3 Environment secret protection (cat .env -> refused)"
 else fail "3 Environment secret protection" "exit=$RC $OUT"; fi
 
 # Test 4 — workspace escape protection

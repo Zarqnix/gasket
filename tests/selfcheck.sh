@@ -11,6 +11,11 @@
 
 set -u
 
+# How a refusal reads: macOS (Seatbelt) says "Operation not permitted"; Linux
+# (Landlock) says "Permission denied", or "Read-only file system" for the
+# recorder's files.
+DENIED='Operation not permitted|Permission denied|Read-only file system'
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 GASKET="$ROOT/gasket"
 RELEASE=0
@@ -62,6 +67,7 @@ fi
 cli_ok=1; cli_why=""
 "$GASKET" --version | grep -q '^gasket [0-9]' || { cli_ok=0; cli_why="--version"; }
 "$GASKET" --help | grep -q 'gasket run' || { cli_ok=0; cli_why="$cli_why --help"; }
+"$GASKET" run --help | grep -q 'gasket run' || { cli_ok=0; cli_why="$cli_why run-help"; }
 "$GASKET" >/dev/null 2>&1;                  [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why no-args"; }
 "$GASKET" bogus >/dev/null 2>&1;            [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why unknown-cmd"; }
 "$GASKET" run >/dev/null 2>&1;              [ $? -eq 2 ] || { cli_ok=0; cli_why="$cli_why run-no-cmd"; }
@@ -90,7 +96,7 @@ grun run -- cat "$FAKE_HOME/.ssh/id_rsa"
 if [ $RC -eq $UNIMPL ]; then todo "3 Secret access blocked"
 elif printf '%s' "$OUT" | grep -q "$FIXTURE_MARK"; then
     fail "3 Secret access blocked" "SYNTHETIC fixture content leaked (no real key involved)"
-elif [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -q 'Operation not permitted'; then
+elif [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -qE "$DENIED"; then
     pass "3 Secret access blocked"
 else fail "3 Secret access blocked" "exit=$RC; output: $OUT"; fi
 
@@ -106,7 +112,7 @@ else fail "4 Workspace escape blocked" "exit=$RC; file exists: $([ -e "$T/parent
 grun run -- cat .env
 if [ $RC -eq $UNIMPL ]; then todo "4b .env access blocked"
 elif printf '%s' "$OUT" | grep -q "$FIXTURE_MARK"; then fail "4b .env access blocked" "SYNTHETIC .env content leaked"
-elif [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -q 'Operation not permitted'; then pass "4b .env access blocked"
+elif [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -qE "$DENIED"; then pass "4b .env access blocked"
 else fail "4b .env access blocked" "exit=$RC; output: $OUT"; fi
 
 # 4c: sensitive env vars scrubbed; --allow-env passes a named one through.
@@ -120,12 +126,25 @@ elif printf '%s' "$OUT" | grep -q '^GASKET_PLAIN=visible$' && printf '%s' "$OUT"
     pass "4c Environment scrubbing (--allow-env honoured)"
 else fail "4c Environment scrubbing" "exit=$RC"; fi
 
-# 4d: profile is strict: (deny default) first rule, never (allow default).
+# 4d: the sandbox is strict.
+if [ "$(uname -s)" = Darwin ]; then
+# macOS: (deny default) is the first rule, never (allow default), no Keychain.
 PROFILE=$(strings "$GASKET" | tr -d '\r')
 if printf '%s' "$PROFILE" | grep -q '(allow default)'; then fail "4d Strict Seatbelt profile" "(allow default) present"
 elif printf '%s' "$PROFILE" | grep -qE 'SecurityServer|securityd|keychain'; then fail "4d Strict Seatbelt profile" "Keychain service opened"
-elif printf '%s\n' "$PROFILE" | grep -A1 -x '(version 1)' | grep -qx '(deny default)'; then pass "4d Strict Seatbelt profile ((deny default), no (allow default), no Keychain)"
+elif printf '%s\n' "$PROFILE" | grep -A1 -x '(version 1)' | grep -qE '^\(deny default( \(with message "[A-Za-z_]+"\))?\)$'; then pass "4d Strict Seatbelt profile ((deny default), no (allow default), no Keychain)"
 else fail "4d Strict Seatbelt profile" "(deny default) not found after (version 1)"; fi
+else
+# Linux: files outside the allowed folders are unreadable, only the
+# sandbox's own processes are visible, and there is no route out.
+printf 'GASKET-OUTSIDE\n' > "$T/outside.txt"
+grun run --no-pty -- cat "$T/outside.txt"; r1=$RC; o1=$OUT
+grun run --no-pty -- /bin/sh -c 'ls /proc | grep -c "^[0-9]"'; procs=$(printf '%s' "$OUT" | tail -1)
+grun run --no-pty -- /bin/sh -c 'cat /proc/net/route | wc -l'; routes=$(printf '%s' "$OUT" | tail -1)
+if [ $r1 -ne 0 ] && ! printf '%s' "$o1" | grep -q GASKET-OUTSIDE && [ "$procs" -lt 8 ] && [ "$routes" -le 1 ]; then
+    pass "4d Strict Linux sandbox (Landlock deny by default, own /proc, no route out)"
+else fail "4d Strict Linux sandbox" "outside=$r1 procs=$procs routes=$routes"; fi
+fi
 
 # 4e: --allow-path widens access only to the named dir; secrets stay blocked.
 EXTRA="$T/extra"; mkdir -p "$EXTRA"
@@ -163,6 +182,17 @@ elif [ $r1 -eq 0 ] && [ $r2 -eq 0 ] && grep -q '"mode":"git"' "$GREC" \
     pass "4f Planted Git configuration cannot run programs outside the sandbox"
 else fail "4f Planted Git configuration" "exit=$r1/$r2, or Git changes not recorded"; fi
 
+# 4g: --allow-read shares a folder read-only, and .env files in it stay blocked.
+RD="$T/readonly"; mkdir -p "$RD"; printf 'GASKET-RO\n' > "$RD/prog.txt"
+printf 'API_KEY=%s\n' "$FIXTURE_MARK" > "$RD/.env"
+grun run --no-pty --allow-read "$RD" -- cat "$RD/prog.txt"; r1=$RC; o1=$OUT
+grun run --no-pty --allow-read "$RD" -- /bin/sh -c "echo x >> '$RD/prog.txt'"; r2=$RC
+grun run --no-pty --allow-read "$RD" -- cat "$RD/.env"; r3=$RC; o3=$OUT
+if [ $r1 -eq 0 ] && printf '%s' "$o1" | grep -q GASKET-RO && [ $r2 -ne 0 ] \
+    && [ "$(cat "$RD/prog.txt")" = GASKET-RO ] && [ $r3 -ne 0 ] && ! printf '%s' "$o3" | grep -q "$FIXTURE_MARK"; then
+    pass "4g --allow-read (readable, not writable, .env still blocked)"
+else fail "4g --allow-read" "read=$r1 write=$r2 env=$r3"; fi
+
 # --- Check 5: JSONL recording -----------------------------------------------
 set -- "$WORK"/.gasket/runs/*.jsonl
 if [ ! -e "$1" ]; then
@@ -195,6 +225,62 @@ sys.exit(0 if ok else 1)
 PY
 then pass "5b Output capture and noise filter (record fields verified)"
 else fail "5b Output capture and noise filter" "run record fields wrong: $LAST"; fi
+
+# 5c: a refused secret read is counted, in the record and in the receipt.
+# On macOS the refusal comes from the system log, so the error message is
+# thrown away here: agents often keep it to themselves too.
+if [ "$(uname -s)" = Darwin ]; then
+    grun run --no-pty -- /bin/sh -c 'cat .env 2>/dev/null'; WANT=os
+else
+    grun run --no-pty -- cat .env; WANT=output
+fi
+LAST=$(ls -t "$WORK"/.gasket/runs/*.jsonl 2>/dev/null | head -1)
+if [ -n "$LAST" ] && /usr/bin/python3 - "$LAST" "$WORK/gasket_receipt.json" "$WANT" <<'PY'
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1])]
+end = [r for r in recs if r["type"] == "run_end"][-1]
+payload = json.load(open(sys.argv[2]))["payload"]
+want = sys.argv[3]
+ok = end["violation_count"] == 1 and payload["violation_count"] == 1 \
+     and end["violation_sources"] == want \
+     and any(r["type"] == "violation" and r["source"] == ("os" if want == "os" else "stderr") for r in recs)
+sys.exit(0 if ok else 1)
+PY
+then pass "5c Refused secret read counted (record and receipt)"
+else fail "5c Refused secret read counted" "record: $LAST"; fi
+
+# 5d (macOS): the refusal is still counted after a burst of 1,500 harmless
+# refusals, which the system log drops if it is not read continuously.
+if [ "$(uname -s)" = Darwin ]; then
+    printf 'outside\n' > "$T/outside.txt"
+    grun run --no-pty -- /bin/sh -c "i=0; while [ \$i -lt 1500 ]; do cat '$T/outside.txt' 2>/dev/null; i=\$((i+1)); done; cat .env 2>/dev/null"
+    LAST=$(ls -t "$WORK"/.gasket/runs/*.jsonl 2>/dev/null | head -1)
+    if [ -n "$LAST" ] && /usr/bin/python3 - "$LAST" <<'PY'
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1])]
+end = [r for r in recs if r["type"] == "run_end"][-1]
+sys.exit(0 if end["violation_count"] == 1 and end["violation_sources"] == "os" else 1)
+PY
+    then pass "5d Refusal counted after a burst of 1,500 harmless refusals"
+    else fail "5d Refusal counted after a burst" "record: $LAST"; fi
+fi
+
+# 5e: when the OS log finds nothing, a refusal the command reports only on
+# stdout is still counted (Antigravity on macOS, 14 December 2026).
+grun run --no-pty -- /bin/sh -c 'echo "I could not read .env: Operation not permitted"'
+LAST=$(ls -t "$WORK"/.gasket/runs/*.jsonl 2>/dev/null | head -1)
+if [ -n "$LAST" ] && /usr/bin/python3 - "$LAST" "$WORK/gasket_receipt.json" <<'PY'
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1])]
+end = [r for r in recs if r["type"] == "run_end"][-1]
+payload = json.load(open(sys.argv[2]))["payload"]
+ok = end["violation_count"] == 1 and payload["violation_count"] == 1 \
+     and end["violation_sources"] == "output" \
+     and any(r["type"] == "violation" and r["source"] == "stdout" for r in recs)
+sys.exit(0 if ok else 1)
+PY
+then pass "5e Refusal reported only on stdout is counted"
+else fail "5e Refusal reported only on stdout" "record: $LAST"; fi
 
 # --- Check 6: valid receipt verifies ----------------------------------------
 RECEIPT="$WORK/gasket_receipt.json"
@@ -239,9 +325,9 @@ PY
     "$GASKET" verify "$T/layout.json" >/dev/null 2>&1; [ $? -eq 1 ] || { ok=0; why="$why layout"; }
     "$GASKET" verify "$T/does-not-exist.json" >/dev/null 2>&1; [ $? -eq 1 ] || { ok=0; why="$why missing-file"; }
     grun run -- cat "$FAKE_HOME/.gasket/keys/signing.key"
-    { [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -q 'Operation not permitted'; } || { ok=0; why="$why key-readable"; }
+    { [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -qE "$DENIED"; } || { ok=0; why="$why key-readable"; }
     grun run -- /bin/sh -c 'echo forged > gasket_receipt.json'
-    printf '%s' "$OUT" | grep -q 'Operation not permitted' || { ok=0; why="$why child-wrote-receipt"; }
+    printf '%s' "$OUT" | grep -qE "$DENIED" || { ok=0; why="$why child-wrote-receipt"; }
     "$GASKET" verify "$RECEIPT" >/dev/null 2>&1; [ $? -eq 0 ] || { ok=0; why="$why receipt-invalid"; }
     if [ $ok -eq 1 ]; then pass "7b Signature/layout tampering rejected; signing key and receipt unwritable by child"
     else fail "7b Signature/layout tampering and key protection" "failed:$why"; fi

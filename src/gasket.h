@@ -6,10 +6,11 @@
 #ifndef GASKET_H
 #define GASKET_H
 
+#include <limits.h>
 #include <signal.h>
 #include <stddef.h>
 
-#define GASKET_VERSION "0.1.1"
+#define GASKET_VERSION "0.1.2"
 
 /* Exit codes used by the CLI. */
 enum {
@@ -31,21 +32,21 @@ typedef struct {
     int allow_net;                               /* --allow-net */
     char *allow_path[GASKET_MAX_ALLOW_PATH];     /* --allow-path DIR (resolved, repeatable) */
     size_t allow_path_count;
+    char *allow_read[GASKET_MAX_ALLOW_PATH];     /* --allow-read DIR (resolved, read-only) */
+    size_t allow_read_count;
     int pty;                                     /* 1 --pty, 0 --no-pty, -1 auto */
     char *const *argv;                           /* command after `--`, NULL-terminated */
     int argc;
 } gasket_run_opts;
 
-/* sandbox.c: OS-level containment. */
+/* sandbox.c: OS-level containment (platform parts in platform.h). */
 int gasket_sandbox_run(const gasket_run_opts *opts);
 int gasket_env_is_sensitive(const char *name, size_t len);
-const char *gasket_profile_text(const gasket_run_opts *opts, char *buf, size_t cap);
-const char *gasket_git_profile(const char *git, const char *project, char *buf, size_t cap);
 
 /* What a finished run produced; feeds the signed receipt. */
 typedef struct {
     char run_id[64];
-    char record_path[1024];
+    char record_path[PATH_MAX + 128];
     char policy_sha256[65];   /* active Seatbelt policy incl. parameters */
     char command_sha256[65];  /* argv, NUL-separated */
     char diff_sha256[65];     /* canonical workspace change list */
@@ -63,6 +64,8 @@ void gasket_recorder_pump(gasket_recorder *r, int out_fd, int err_fd);
 int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_result **result);
 void gasket_recorder_free(gasket_recorder *r);
 void gasket_recorder_pump_pty(gasket_recorder *r, int master_fd);
+/* Refusals taken from the operating system's own log (see platform.h). */
+void gasket_recorder_os_violations(gasket_recorder *r, char *const *lines, size_t n);
 extern volatile sig_atomic_t gasket_winch_pending;
 void gasket_sha256_hex(const void *data, size_t len, char out[65]);
 void gasket_options_sha256(const gasket_run_opts *opts, int pty, char out[65]);
@@ -71,6 +74,6 @@ void gasket_options_sha256(const gasket_run_opts *opts, int pty, char out[65]);
 int gasket_receipt_verify(const char *path);
 int gasket_receipt_write(const char *project, const gasket_run_opts *opts,
                          const gasket_run_result *res);
-int gasket_keys_dir(char out[1024]);
+int gasket_keys_dir(char out[PATH_MAX]);
 
 #endif /* GASKET_H */

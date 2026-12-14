@@ -13,7 +13,9 @@
 #define _DARWIN_C_SOURCE 1
 #include "gasket.h"
 
-#include <CommonCrypto/CommonDigest.h>
+#include "crypto.h"
+#include "platform.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <fts.h>
@@ -98,15 +100,15 @@ static void buf_free(buf_t *b)
 
 void gasket_sha256_hex(const void *data, size_t len, char out[65])
 {
-    unsigned char md[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(data, (CC_LONG)len, md);
-    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++)
+    unsigned char md[32];
+    gasket_sha256(data, len, md);
+    for (int i = 0; i < 32; i++)
         snprintf(out + 2 * i, 3, "%02x", md[i]);
 }
 
 static void digest_hex(const unsigned char *md, char out[65])
 {
-    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++)
+    for (int i = 0; i < 32; i++)
         snprintf(out + 2 * i, 3, "%02x", md[i]);
 }
 
@@ -192,40 +194,20 @@ static int write_all(int fd, const void *data, size_t n)
     return 0;
 }
 
-/* Trusted git locations. PATH is not used: it may lead into the project. */
-static int find_git(char out[PATH_MAX])
-{
-    static const char *const paths[] = {
-        "/Library/Developer/CommandLineTools/usr/bin/git",
-        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
-        "/opt/homebrew/bin/git", "/usr/local/bin/git", NULL
-    };
-    for (size_t i = 0; paths[i]; i++)
-        if (realpath(paths[i], out) && access(out, X_OK) == 0)
-            return 0;
-    return -1;
-}
-
 /*
  * Run git under its own read-only sandbox and capture its stdout. args is the
  * NULL-terminated subcommand. The project's Git configuration is untrusted, so
- * see gasket_git_profile(); the flags below only avoid pointless failures.
+ * see gasket_platform_exec_git(); the flags below only avoid pointless failures.
  */
 static int capture_git(const char *project, const char *const args[], buf_t *out, int *exit_code)
 {
     char git[PATH_MAX];
     *exit_code = -1;
-    if (find_git(git) != 0)
+    if (gasket_platform_find_git(git) != 0)
         return -1;
-    size_t cap = 64 * (size_t)PATH_MAX;
-    char *profile = malloc(cap);
-    if (!profile || !gasket_git_profile(git, project, profile, cap)) {
-        free(profile);
-        return -1;
-    }
-    const char *argv[32] = { "/usr/bin/sandbox-exec", "-p", profile, "--", git, "-C", project,
+    const char *argv[32] = { git, "-C", project,
                              "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null" };
-    size_t n = 11;
+    size_t n = 7;
     for (size_t i = 0; args[i] && n < 31; i++)
         argv[n++] = args[i];
     argv[n] = NULL;
@@ -234,15 +216,12 @@ static int capture_git(const char *project, const char *const args[], buf_t *out
                           "GIT_TERMINAL_PROMPT=0", NULL };
 
     int p[2];
-    if (pipe(p) < 0) {
-        free(profile);
+    if (pipe(p) < 0)
         return -1;
-    }
     pid_t pid = fork();
     if (pid < 0) {
         close(p[0]);
         close(p[1]);
-        free(profile);
         return -1;
     }
     if (pid == 0) {
@@ -254,10 +233,9 @@ static int capture_git(const char *project, const char *const args[], buf_t *out
         dup2(p[1], STDOUT_FILENO);
         close(p[0]);
         close(p[1]);
-        execve(argv[0], (char *const *)argv, (char *const *)env);
+        gasket_platform_exec_git(project, (char *const *)argv, (char *const *)env);
         _exit(127);
     }
-    free(profile);
     close(p[1]);
     char chunk[16384];
     ssize_t r;
@@ -321,8 +299,11 @@ static int hash_file(const char *abs, char hex[65])
     int fd = open(abs, O_RDONLY);
     if (fd < 0)
         return -1;
-    CC_SHA256_CTX ctx;
-    CC_SHA256_Init(&ctx);
+    gasket_sha256_ctx ctx;
+    if (gasket_sha256_init(&ctx) != 0) {
+        close(fd);
+        return -1;
+    }
     char chunk[65536];
     ssize_t r;
     while ((r = read(fd, chunk, sizeof(chunk))) != 0) {
@@ -330,13 +311,15 @@ static int hash_file(const char *abs, char hex[65])
             if (errno == EINTR)
                 continue;
             close(fd);
+            unsigned char discard[32];
+            gasket_sha256_final(&ctx, discard);
             return -1;
         }
-        CC_SHA256_Update(&ctx, chunk, (CC_LONG)r);
+        gasket_sha256_update(&ctx, chunk, (size_t)r);
     }
     close(fd);
-    unsigned char md[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(md, &ctx);
+    unsigned char md[32];
+    gasket_sha256_final(&ctx, md);
     digest_hex(md, hex);
     return 0;
 }
@@ -442,16 +425,16 @@ static int snapshot_take(snapshot_t *s, const char *project, int git_mode)
     }
     qsort(s->e, s->n, sizeof(entry_t), cmp_entry);
 
-    CC_SHA256_CTX ctx;
-    CC_SHA256_Init(&ctx);
+    gasket_sha256_ctx ctx;
+    gasket_sha256_init(&ctx);
     for (size_t i = 0; i < s->n; i++) {
-        CC_SHA256_Update(&ctx, s->e[i].path, (CC_LONG)strlen(s->e[i].path));
-        CC_SHA256_Update(&ctx, "\t", 1);
-        CC_SHA256_Update(&ctx, s->e[i].hex, 64);
-        CC_SHA256_Update(&ctx, "\n", 1);
+        gasket_sha256_update(&ctx, s->e[i].path, strlen(s->e[i].path));
+        gasket_sha256_update(&ctx, "\t", 1);
+        gasket_sha256_update(&ctx, s->e[i].hex, 64);
+        gasket_sha256_update(&ctx, "\n", 1);
     }
-    unsigned char md[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(md, &ctx);
+    unsigned char md[32];
+    gasket_sha256_final(&ctx, md);
     digest_hex(md, s->manifest_hash);
     return 0;
 }
@@ -500,7 +483,7 @@ static int snapshot_diff(const snapshot_t *a, const snapshot_t *b, buf_t *out, s
 
 typedef struct {
     size_t bytes, lines;
-    CC_SHA256_CTX sha;
+    gasket_sha256_ctx sha;
     char head[HEAD_BYTES];
     size_t head_len;
 } stream_t;
@@ -508,7 +491,7 @@ typedef struct {
 struct gasket_recorder {
     int fd;                     /* .jsonl file */
     char run_id[64];
-    char path[PATH_MAX];
+    char path[PATH_MAX + 128];
     char project[PATH_MAX];
     int git_mode;
     int pty;
@@ -517,7 +500,10 @@ struct gasket_recorder {
     stream_t out, err;
     char errline[LINE_MAX_BUF]; /* pending partial stderr line */
     size_t errline_len;
+    char outline[LINE_MAX_BUF]; /* pending partial stdout line (pipe mode) */
+    size_t outline_len;
     size_t violations;
+    long os_violations; /* -1: the OS log was not available */
     size_t filtered;
     gasket_run_result result;
 };
@@ -525,7 +511,7 @@ struct gasket_recorder {
 static void stream_init(stream_t *s)
 {
     memset(s, 0, sizeof(*s));
-    CC_SHA256_Init(&s->sha);
+    gasket_sha256_init(&s->sha);
 }
 
 static void stream_feed(stream_t *s, const char *data, size_t n)
@@ -534,7 +520,7 @@ static void stream_feed(stream_t *s, const char *data, size_t n)
     for (size_t i = 0; i < n; i++)
         if (data[i] == '\n')
             s->lines++;
-    CC_SHA256_Update(&s->sha, data, (CC_LONG)n);
+    gasket_sha256_update(&s->sha, data, n);
     if (s->head_len < HEAD_BYTES) {
         size_t k = HEAD_BYTES - s->head_len < n ? HEAD_BYTES - s->head_len : n;
         memcpy(s->head + s->head_len, data, k);
@@ -544,9 +530,9 @@ static void stream_feed(stream_t *s, const char *data, size_t n)
 
 static int stream_json(buf_t *b, stream_t *s)
 {
-    unsigned char md[CC_SHA256_DIGEST_LENGTH];
+    unsigned char md[32];
     char hex[65];
-    CC_SHA256_Final(md, &s->sha);
+    gasket_sha256_final(&s->sha, md);
     digest_hex(md, hex);
     if (buf_fmt(b, "{\"bytes\":%zu,\"lines\":%zu,\"sha256\":\"%s\",\"head\":", s->bytes, s->lines, hex))
         return -1;
@@ -583,13 +569,8 @@ static int contains_ci(const char *hay, size_t n, const char *needle)
     return 0;
 }
 
-static void rec_violation(gasket_recorder *r, const char *line, size_t n, const char *source)
+static void write_violation(gasket_recorder *r, const char *line, size_t n, const char *source)
 {
-    if (!(contains_ci(line, n, "Operation not permitted") || contains_ci(line, n, "deny(")))
-        return;
-    r->violations++;
-    if (r->violations > MAX_VIOLATIONS)
-        return;
     while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
         n--;
     buf_t j = {0};
@@ -600,6 +581,28 @@ static void rec_violation(gasket_recorder *r, const char *line, size_t n, const 
         json_str_n(&j, line, n) == 0 && buf_str(&j, "}") == 0)
         rec_write_line(r, &j);
     buf_free(&j);
+}
+
+/* A refusal as the command reports it. macOS says "Operation not permitted";
+ * Linux (Landlock) says "Permission denied", or "Read-only file system" for
+ * the recorder's own files. Some agents (OpenCode) print "PermissionDenied". */
+static void rec_violation(gasket_recorder *r, const char *line, size_t n, const char *source)
+{
+    if (!(contains_ci(line, n, "Operation not permitted") || contains_ci(line, n, "deny(") ||
+          contains_ci(line, n, "Permission denied") ||
+          contains_ci(line, n, "PermissionDenied") || contains_ci(line, n, "Read-only file system")))
+        return;
+    r->violations++;
+    if (r->violations > MAX_VIOLATIONS)
+        return;
+    write_violation(r, line, n, source);
+}
+
+void gasket_recorder_os_violations(gasket_recorder *r, char *const *lines, size_t n)
+{
+    r->os_violations = (long)n;
+    for (size_t i = 0; i < n && i < MAX_VIOLATIONS; i++)
+        write_violation(r, lines[i], strlen(lines[i]), "os");
 }
 
 /* Process one complete stderr line (including '\n' if present). */
@@ -650,6 +653,7 @@ gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *
     if (!r)
         return NULL;
     r->fd = -1;
+    r->os_violations = -1;
     snprintf(r->project, sizeof(r->project), "%s", project);
     stream_init(&r->out);
     stream_init(&r->err);
@@ -661,7 +665,7 @@ gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *
     gmtime_r(&t, &tm);
     char stamp[32];
     strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &tm);
-    snprintf(r->run_id, sizeof(r->run_id), "%s-%08x", stamp, arc4random());
+    snprintf(r->run_id, sizeof(r->run_id), "%s-%08x", stamp, gasket_platform_random32());
 
     char dir[PATH_MAX];
     snprintf(dir, sizeof(dir), "%s/.gasket/runs", project);
@@ -691,12 +695,12 @@ gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *
     snprintf(r->result.policy_sha256, sizeof(r->result.policy_sha256), "%s", policy_hash);
 
     /* Canonical command hash: argv joined with NUL separators. */
-    CC_SHA256_CTX ctx;
-    CC_SHA256_Init(&ctx);
+    gasket_sha256_ctx ctx;
+    gasket_sha256_init(&ctx);
     for (int i = 0; i < opts->argc; i++)
-        CC_SHA256_Update(&ctx, opts->argv[i], (CC_LONG)strlen(opts->argv[i]) + 1);
-    unsigned char md[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(md, &ctx);
+        gasket_sha256_update(&ctx, opts->argv[i], strlen(opts->argv[i]) + 1);
+    unsigned char md[32];
+    gasket_sha256_final(&ctx, md);
     digest_hex(md, r->result.command_sha256);
     r->pty = opts->pty == 1;
     r->result.pty = r->pty;
@@ -726,6 +730,14 @@ gasket_recorder *gasket_recorder_begin(const gasket_run_opts *opts, const char *
         if (i)
             rc |= buf_str(&j, ",");
         rc |= json_str(&j, opts->allow_path[i]);
+    }
+    if (opts->allow_read_count) {
+        rc |= buf_str(&j, "],\"allow_read\":[");
+        for (size_t i = 0; i < opts->allow_read_count; i++) {
+            if (i)
+                rc |= buf_str(&j, ",");
+            rc |= json_str(&j, opts->allow_read[i]);
+        }
     }
     rc |= buf_fmt(&j, "],\"pty\":%s,\"options_sha256\":\"%s\"", opts->pty == 1 ? "true" : "false",
                   r->result.options_sha256);
@@ -775,6 +787,15 @@ void gasket_recorder_pump(gasket_recorder *r, int out_fd, int err_fd)
             if (i == 0) {
                 write_all(STDOUT_FILENO, chunk, (size_t)got);
                 stream_feed(&r->out, chunk, (size_t)got);
+                /* Agents often report a refusal on stdout. Output counts are
+                 * used only when the OS log found nothing (see the receipt). */
+                for (ssize_t k = 0; k < got; k++) {
+                    r->outline[r->outline_len++] = chunk[k];
+                    if (chunk[k] == '\n' || r->outline_len == sizeof(r->outline)) {
+                        rec_violation(r, r->outline, r->outline_len, "stdout");
+                        r->outline_len = 0;
+                    }
+                }
             } else {
                 rec_err_feed(r, chunk, (size_t)got);
             }
@@ -783,29 +804,37 @@ void gasket_recorder_pump(gasket_recorder *r, int out_fd, int err_fd)
     if (r->errline_len) {
         rec_err_line(r, r->errline, r->errline_len);
         r->errline_len = 0;
+    }    if (r->outline_len) {
+        rec_violation(r, r->outline, r->outline_len, "stdout");
+        r->outline_len = 0;
     }
 }
 
 /* Canonical hash of everything that widened the sandbox for this run. */
 void gasket_options_sha256(const gasket_run_opts *opts, int pty, char out[65])
 {
-    CC_SHA256_CTX ctx;
-    CC_SHA256_Init(&ctx);
+    gasket_sha256_ctx ctx;
+    gasket_sha256_init(&ctx);
     const char *net = opts->allow_net ? "allow_net=1\n" : "allow_net=0\n";
-    CC_SHA256_Update(&ctx, net, (CC_LONG)strlen(net));
+    gasket_sha256_update(&ctx, net, strlen(net));
     for (size_t i = 0; i < opts->allow_env_count; i++) {
-        CC_SHA256_Update(&ctx, "allow_env=", 10);
-        CC_SHA256_Update(&ctx, opts->allow_env[i], (CC_LONG)strlen(opts->allow_env[i]));
-        CC_SHA256_Update(&ctx, "\n", 1);
+        gasket_sha256_update(&ctx, "allow_env=", 10);
+        gasket_sha256_update(&ctx, opts->allow_env[i], strlen(opts->allow_env[i]));
+        gasket_sha256_update(&ctx, "\n", 1);
     }
     for (size_t i = 0; i < opts->allow_path_count; i++) {
-        CC_SHA256_Update(&ctx, "allow_path=", 11);
-        CC_SHA256_Update(&ctx, opts->allow_path[i], (CC_LONG)strlen(opts->allow_path[i]));
-        CC_SHA256_Update(&ctx, "\n", 1);
+        gasket_sha256_update(&ctx, "allow_path=", 11);
+        gasket_sha256_update(&ctx, opts->allow_path[i], strlen(opts->allow_path[i]));
+        gasket_sha256_update(&ctx, "\n", 1);
     }
-    CC_SHA256_Update(&ctx, pty ? "pty=1\n" : "pty=0\n", 6);
-    unsigned char md[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(md, &ctx);
+    for (size_t i = 0; i < opts->allow_read_count; i++) { /* absent: same hash as before */
+        gasket_sha256_update(&ctx, "allow_read=", 11);
+        gasket_sha256_update(&ctx, opts->allow_read[i], strlen(opts->allow_read[i]));
+        gasket_sha256_update(&ctx, "\n", 1);
+    }
+    gasket_sha256_update(&ctx, pty ? "pty=1\n" : "pty=0\n", 6);
+    unsigned char md[32];
+    gasket_sha256_final(&ctx, md);
     digest_hex(md, out);
 }
 
@@ -913,10 +942,18 @@ int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_resu
     e |= stream_json(&j, &r->out);
     e |= buf_str(&j, ",\"stderr\":");
     e |= stream_json(&j, &r->err);
+    /* The OS log sees refusals the command never prints, and does not count
+     * an agent repeating an error in its own words, so it is used when it
+     * found any. It can still drop entries in a heavy burst, so a log count
+     * of 0 never hides refusals seen in the output. */
+    int use_os = r->os_violations > 0 || (r->os_violations == 0 && r->violations == 0);
+    size_t violations = use_os ? (size_t)r->os_violations : r->violations;
     e |= buf_fmt(&j, ",\"stderr_filtered_lines\":%zu,\"violation_count\":%zu,"
+                     "\"violation_sources\":\"%s\","
                      "\"workspace\":{\"mode\":\"%s\",\"pre_manifest_sha256\":\"%s\","
                      "\"post_manifest_sha256\":\"%s\"",
-                 r->filtered, r->violations, r->git_mode ? "git" : "snapshot",
+                 r->filtered, violations, use_os ? "os" : "output",
+                 r->git_mode ? "git" : "snapshot",
                  r->pre.manifest_hash, rc == 0 ? post.manifest_hash : "");
     if (r->git_mode)
         e |= buf_fmt(&j, ",\"pre_git_diff_sha256\":\"%s\",\"post_git_diff_sha256\":\"%s\"",
@@ -949,7 +986,7 @@ int gasket_recorder_end(gasket_recorder *r, int exit_code, const gasket_run_resu
     buf_free(&changes);
 
     r->result.exit_code = exit_code;
-    r->result.violation_count = r->violations;
+    r->result.violation_count = violations;
     snprintf(r->result.diff_sha256, sizeof(r->result.diff_sha256), "%s", diff_hash);
     snprintf(r->result.run_id, sizeof(r->result.run_id), "%s", r->run_id);
     snprintf(r->result.record_path, sizeof(r->result.record_path), "%s", r->path);

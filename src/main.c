@@ -18,8 +18,8 @@ static void print_usage(FILE *out)
         "Gasket " GASKET_VERSION " — the local sandbox and flight recorder for AI coding agents.\n"
         "\n"
         "Usage:\n"
-        "  gasket run [--allow-env NAME]... [--allow-path DIR]... [--allow-net]\n"
-        "             [--pty | --no-pty] -- <command> [args...]\n"
+        "  gasket run [--allow-env NAME]... [--allow-path DIR]... [--allow-read DIR]...\n"
+        "             [--allow-net] [--pty | --no-pty] -- <command> [args...]\n"
         "  gasket verify <receipt.json>\n"
         "  gasket --version\n"
         "  gasket --help\n"
@@ -35,6 +35,8 @@ static void print_usage(FILE *out)
         "  --allow-path DIR   Allow read/write inside DIR (e.g. an agent's config dir).\n"
         "                     Repeatable. ~/.ssh, ~/.aws, ~/.gasket and .env files stay\n"
         "                     blocked. The macOS Keychain is never opened.\n"
+        "  --allow-read DIR   Allow reading, but not writing, inside DIR (e.g. the folder\n"
+        "                     an agent's program is installed in). Repeatable.\n"
         "  --allow-net        Allow outbound network beyond localhost (cloud LLM APIs).\n"
         "  --pty / --no-pty   Force or disable terminal mode. Default: a pseudo-terminal\n"
         "                     when stdin and stdout are terminals, pipes otherwise.\n"
@@ -68,22 +70,41 @@ static int add_allow_env(gasket_run_opts *opts, const char *name)
     return GASKET_EXIT_OK;
 }
 
+static int add_dir(char **list, size_t *count, const char *opt, const char *dir)
+{
+    char msg[64];
+    if (dir == NULL || dir[0] == '\0') {
+        snprintf(msg, sizeof(msg), "%s requires a directory", opt);
+        return usage_error(msg, NULL);
+    }
+    if (*count >= GASKET_MAX_ALLOW_PATH) {
+        snprintf(msg, sizeof(msg), "too many %s options", opt);
+        return usage_error(msg, NULL);
+    }
+    char real[PATH_MAX];
+    if (!realpath(dir, real)) {
+        snprintf(msg, sizeof(msg), "%s directory does not exist", opt);
+        return usage_error(msg, dir);
+    }
+    if (strcmp(real, "/") == 0) {
+        snprintf(msg, sizeof(msg), "%s refuses /", opt);
+        return usage_error(msg, dir);
+    }
+    list[*count] = strdup(real);
+    if (!list[*count])
+        return usage_error("out of memory", NULL);
+    (*count)++;
+    return GASKET_EXIT_OK;
+}
+
 static int add_allow_path(gasket_run_opts *opts, const char *dir)
 {
-    if (dir == NULL || dir[0] == '\0')
-        return usage_error("--allow-path requires a directory", NULL);
-    if (opts->allow_path_count >= GASKET_MAX_ALLOW_PATH)
-        return usage_error("too many --allow-path options", NULL);
-    char real[PATH_MAX];
-    if (!realpath(dir, real))
-        return usage_error("--allow-path directory does not exist", dir);
-    if (strcmp(real, "/") == 0)
-        return usage_error("--allow-path refuses /", dir);
-    opts->allow_path[opts->allow_path_count] = strdup(real);
-    if (!opts->allow_path[opts->allow_path_count])
-        return usage_error("out of memory", NULL);
-    opts->allow_path_count++;
-    return GASKET_EXIT_OK;
+    return add_dir(opts->allow_path, &opts->allow_path_count, "--allow-path", dir);
+}
+
+static int add_allow_read(gasket_run_opts *opts, const char *dir)
+{
+    return add_dir(opts->allow_read, &opts->allow_read_count, "--allow-read", dir);
 }
 
 /* Parse `gasket run ...`; argv[0] is "run". */
@@ -115,6 +136,16 @@ static int parse_run(int argc, char **argv, gasket_run_opts *opts)
             int rc = add_allow_path(opts, a + 13);
             if (rc != GASKET_EXIT_OK)
                 return rc;
+        } else if (strcmp(a, "--allow-read") == 0) {
+            if (i + 1 >= argc)
+                return usage_error("--allow-read requires a directory", NULL);
+            int rc = add_allow_read(opts, argv[++i]);
+            if (rc != GASKET_EXIT_OK)
+                return rc;
+        } else if (strncmp(a, "--allow-read=", 13) == 0) {
+            int rc = add_allow_read(opts, a + 13);
+            if (rc != GASKET_EXIT_OK)
+                return rc;
         } else if (strcmp(a, "--allow-env") == 0) {
             if (i + 1 >= argc)
                 return usage_error("--allow-env requires a variable name", NULL);
@@ -140,6 +171,18 @@ static int parse_run(int argc, char **argv, gasket_run_opts *opts)
 
 static int cmd_run(int argc, char **argv)
 {
+    /* `gasket run --help` before `--` prints usage instead of failing. */
+    for (int i = 1; i < argc && strcmp(argv[i], "--") != 0; i++) {
+        if (strcmp(argv[i], "--allow-path") == 0 || strcmp(argv[i], "--allow-read") == 0 ||
+            strcmp(argv[i], "--allow-env") == 0) {
+            i++; /* skip the option's value */
+            continue;
+        }
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            print_usage(stdout);
+            return GASKET_EXIT_OK;
+        }
+    }
     gasket_run_opts opts;
     int rc = parse_run(argc, argv, &opts);
     if (rc != GASKET_EXIT_OK)

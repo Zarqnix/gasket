@@ -500,6 +500,8 @@ struct gasket_recorder {
     stream_t out, err;
     char errline[LINE_MAX_BUF]; /* pending partial stderr line */
     size_t errline_len;
+    char outline[LINE_MAX_BUF]; /* pending partial stdout line (pipe mode) */
+    size_t outline_len;
     size_t violations;
     long os_violations; /* -1: the OS log was not available */
     size_t filtered;
@@ -785,6 +787,15 @@ void gasket_recorder_pump(gasket_recorder *r, int out_fd, int err_fd)
             if (i == 0) {
                 write_all(STDOUT_FILENO, chunk, (size_t)got);
                 stream_feed(&r->out, chunk, (size_t)got);
+                /* Agents often report a refusal on stdout. Output counts are
+                 * used only when the OS log found nothing (see the receipt). */
+                for (ssize_t k = 0; k < got; k++) {
+                    r->outline[r->outline_len++] = chunk[k];
+                    if (chunk[k] == '\n' || r->outline_len == sizeof(r->outline)) {
+                        rec_violation(r, r->outline, r->outline_len, "stdout");
+                        r->outline_len = 0;
+                    }
+                }
             } else {
                 rec_err_feed(r, chunk, (size_t)got);
             }
@@ -793,6 +804,9 @@ void gasket_recorder_pump(gasket_recorder *r, int out_fd, int err_fd)
     if (r->errline_len) {
         rec_err_line(r, r->errline, r->errline_len);
         r->errline_len = 0;
+    }    if (r->outline_len) {
+        rec_violation(r, r->outline, r->outline_len, "stdout");
+        r->outline_len = 0;
     }
 }
 

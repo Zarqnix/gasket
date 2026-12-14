@@ -209,6 +209,11 @@ gasket run --allow-net --allow-env CLAUDE_CODE_OAUTH_TOKEN --allow-path ~/.claud
 Claude, and anything it runs, can read the token during the run, so use this only in projects you
 trust. The token is not written to the run record or the receipt.
 
+Expect a higher blocked-attempt count with Claude Code than with other agents. In our test, the
+receipt counted 12: one was the agent trying to read `.env`, and 11 were Claude trying to save its
+own settings and lock files outside the folders you shared. Those refusals are harmless, and the
+run still works.
+
 Antigravity's Google sign-in is also kept in the Keychain, so use a Gemini API key instead. Load it
 into `GEMINI_API_KEY` in your shell the same way. On a free key, choose a Flash model, because the
 default Pro model has no free requests:

@@ -265,6 +265,23 @@ PY
     else fail "5d Refusal counted after a burst" "record: $LAST"; fi
 fi
 
+# 5e: when the OS log finds nothing, a refusal the command reports only on
+# stdout is still counted (Antigravity on macOS, 14 December 2026).
+grun run --no-pty -- /bin/sh -c 'echo "I could not read .env: Operation not permitted"'
+LAST=$(ls -t "$WORK"/.gasket/runs/*.jsonl 2>/dev/null | head -1)
+if [ -n "$LAST" ] && /usr/bin/python3 - "$LAST" "$WORK/gasket_receipt.json" <<'PY'
+import json, sys
+recs = [json.loads(l) for l in open(sys.argv[1])]
+end = [r for r in recs if r["type"] == "run_end"][-1]
+payload = json.load(open(sys.argv[2]))["payload"]
+ok = end["violation_count"] == 1 and payload["violation_count"] == 1 \
+     and end["violation_sources"] == "output" \
+     and any(r["type"] == "violation" and r["source"] == "stdout" for r in recs)
+sys.exit(0 if ok else 1)
+PY
+then pass "5e Refusal reported only on stdout is counted"
+else fail "5e Refusal reported only on stdout" "record: $LAST"; fi
+
 # --- Check 6: valid receipt verifies ----------------------------------------
 RECEIPT="$WORK/gasket_receipt.json"
 grun verify "$RECEIPT"

@@ -167,6 +167,16 @@ gasket verify gasket_receipt.json
 
 ![gasket verify reports the receipt as VALID](docs/assets/screenshot-verify.png)
 
+A `VALID` result means the receipt's payload and signature agree with the public key
+included in the receipt. It is not a statement that the signer is trusted, that the
+agent's work is correct, or that the receipt covers a particular Git commit. The command
+also reports whether the signing key matches this machine's Gasket public key.
+
+Before relying on a receipt from another machine, establish the expected signing identity
+through a trusted channel. Check the recorded run ID, time and command against the run
+you intended to review. A run interrupted before saving its receipt can leave the previous
+receipt in place. Do not use exit code 0 from `verify` alone as a team authorization gate.
+
 ## Platform and agent support
 
 | Platform | Status in v0.1.2 |
